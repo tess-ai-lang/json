@@ -1,0 +1,337 @@
+// Tess.Json L2 插件导出层冒烟校验（仓库根目录运行：tessc run tests/json_plugin_smoke.tess）
+// 说明：tessc 的 `test` 命令不加载宿主插件清单，故以可执行校验程序形式提供。
+// 覆盖全部 35 个导出：元数据（package_name/version/platform、max_depth/max_indent）、
+// 错误判定（is_error_kind、is_syntax_error、is_invalid_argument、is_not_found、
+// is_type_mismatch、is_depth_exceeded）、校验与类型（json_is_valid/json_validate/
+// json_type/json_pointer_type/json_pointer_exists）、格式化（json_minify/json_pretty/
+// json_canonical）、Pointer 取值（get/get_string/get_int/get_number/get_bool/is_null/
+// array_len/object_len/object_keys/object_has）、修改（set/remove）与转义工具
+// （escape/unescape/quote/unquote）。成功打印 `json plugin smoke: ok`。
+
+import plugin::tess_json;
+
+// ---- 结果解包与值参数包装 ----
+
+fn expect_int(result: Result<Int, Error>, ctx: String) -> Int {
+    match (result) {
+        case ok(value) => {
+            return value;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+    return 0;
+}
+
+fn expect_bool(result: Result<Bool, Error>, ctx: String) -> Bool {
+    match (result) {
+        case ok(value) => {
+            return value;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+    return false;
+}
+
+fn expect_text(result: Result<String, Error>, ctx: String) -> String {
+    match (result) {
+        case ok(value) => {
+            return value;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+    return "";
+}
+
+fn expect_err_bool(result: Result<Bool, Error>, ctx: String) -> String {
+    match (result) {
+        case ok(_) => {
+            panic(format("{}: expected error, got ok", ctx));
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+    return "";
+}
+
+fn expect_err_int(result: Result<Int, Error>, ctx: String) -> String {
+    match (result) {
+        case ok(_) => {
+            panic(format("{}: expected error, got ok", ctx));
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+    return "";
+}
+
+fn expect_err_text(result: Result<String, Error>, ctx: String) -> String {
+    match (result) {
+        case ok(_) => {
+            panic(format("{}: expected error, got ok", ctx));
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+    return "";
+}
+
+fn kind_match(message: String, kind: String) -> Bool {
+    return expect_bool(tess_json::is_error_kind(&message, &kind), "is_error_kind");
+}
+
+fn is_syntax_error(message: String) -> Bool {
+    return expect_bool(tess_json::is_syntax_error(&message), "is_syntax_error");
+}
+
+fn is_invalid_argument(message: String) -> Bool {
+    return expect_bool(tess_json::is_invalid_argument(&message), "is_invalid_argument");
+}
+
+fn is_not_found(message: String) -> Bool {
+    return expect_bool(tess_json::is_not_found(&message), "is_not_found");
+}
+
+fn is_type_mismatch(message: String) -> Bool {
+    return expect_bool(tess_json::is_type_mismatch(&message), "is_type_mismatch");
+}
+
+fn is_depth_exceeded(message: String) -> Bool {
+    return expect_bool(tess_json::is_depth_exceeded(&message), "is_depth_exceeded");
+}
+
+fn call_get_string(doc: String, path: String) -> Result<String, Error> {
+    return tess_json::json_pointer_get_string(&doc, &path);
+}
+
+fn call_get_int(doc: String, path: String) -> Result<Int, Error> {
+    return tess_json::json_pointer_get_int(&doc, &path);
+}
+
+fn call_get_number(doc: String, path: String) -> Result<String, Error> {
+    return tess_json::json_pointer_get_number(&doc, &path);
+}
+
+fn call_get_bool(doc: String, path: String) -> Result<Bool, Error> {
+    return tess_json::json_pointer_get_bool(&doc, &path);
+}
+
+fn call_is_null(doc: String, path: String) -> Result<Bool, Error> {
+    return tess_json::json_pointer_is_null(&doc, &path);
+}
+
+fn call_array_len(doc: String, path: String) -> Result<Int, Error> {
+    return tess_json::json_pointer_array_len(&doc, &path);
+}
+
+fn call_object_len(doc: String, path: String) -> Result<Int, Error> {
+    return tess_json::json_pointer_object_len(&doc, &path);
+}
+
+fn call_object_keys(doc: String, path: String) -> Result<String, Error> {
+    return tess_json::json_pointer_object_keys(&doc, &path);
+}
+
+fn call_object_has(doc: String, path: String, key: String) -> Result<Bool, Error> {
+    return tess_json::json_pointer_object_has(&doc, &path, &key);
+}
+
+fn call_set(doc: String, path: String, value: String) -> Result<String, Error> {
+    return tess_json::json_pointer_set(&doc, &path, &value);
+}
+
+fn nested_arrays(depth: Int, inner: String) -> String {
+    var out = "";
+    var index = 0;
+    while (index < depth) {
+        out = out + "[";
+        index += 1;
+    }
+    out = out + inner;
+    index = 0;
+    while (index < depth) {
+        out = out + "]";
+        index += 1;
+    }
+    return out;
+}
+
+// ---- 分项校验 ----
+
+fn check_metadata() -> Unit {
+    assert(expect_text(tess_json::package_name(), "package_name") == "tess.json", "package name");
+    assert(expect_text(tess_json::package_version(), "package_version") == "0.1.0", "package version");
+    assert(expect_text(tess_json::package_platform(), "package_platform") == "win-x64", "package platform");
+    assert(expect_int(tess_json::max_depth(), "max_depth") == 128, "max depth");
+    assert(expect_int(tess_json::max_indent(), "max_indent") == 8, "max indent");
+    return;
+}
+
+fn check_error_predicates() -> Unit {
+    assert(kind_match("invalid argument: bad pointer", "invalid argument"), "is_error_kind true");
+    assert(!kind_match("invalid argument: bad pointer", "not found"), "is_error_kind false");
+
+    let bad = "{\"a\":}";
+    let syn = expect_err_bool(tess_json::json_validate(&bad), "validate invalid");
+    assert(is_syntax_error(syn), "real syntax error matches is_syntax_error");
+    assert(syn.contains("line 1 column"), "syntax error carries position");
+
+    let doc = "{\"a\":1}";
+    let bad_path = "bad";
+    let inv = expect_err_text(tess_json::json_pointer_get(&doc, &bad_path), "invalid pointer");
+    assert(is_invalid_argument(inv), "real invalid argument matches is_invalid_argument");
+
+    let missing = "/missing";
+    let nf = expect_err_text(tess_json::json_pointer_get(&doc, &missing), "missing path");
+    assert(is_not_found(nf), "real not found matches is_not_found");
+
+    let name_doc = "{\"name\":\"x\"}";
+    let name_path = "/name";
+    let tm2 = expect_err_int(tess_json::json_pointer_get_int(&name_doc, &name_path), "type mismatch");
+    assert(is_type_mismatch(tm2), "real type mismatch matches is_type_mismatch");
+
+    let deep = nested_arrays(130, "0");
+    let de = expect_err_bool(tess_json::json_validate(&deep), "depth exceeded");
+    assert(is_depth_exceeded(de), "real depth error matches is_depth_exceeded");
+    return;
+}
+
+fn check_validate_and_types() -> Unit {
+    let doc = "{\"name\":\"tess\",\"count\":42,\"tags\":[\"a\",\"b\"],\"nested\":{\"x\":true},\"none\":null}";
+    let bad = "{\"a\":}";
+    assert(expect_bool(tess_json::json_is_valid(&doc), "json_is_valid ok"), "valid document");
+    assert(!expect_bool(tess_json::json_is_valid(&bad), "json_is_valid bad"), "invalid document");
+    assert(expect_bool(tess_json::json_validate(&doc), "json_validate ok"), "validate ok");
+    assert(expect_text(tess_json::json_type(&doc), "json_type") == "object", "root type object");
+    let tags_path = "/tags";
+    assert(expect_text(tess_json::json_pointer_type(&doc, &tags_path), "pointer_type") == "array", "pointer type array");
+    assert(expect_bool(tess_json::json_pointer_exists(&doc, &tags_path), "exists tags"), "pointer exists true");
+    let missing = "/tags/9";
+    assert(!expect_bool(tess_json::json_pointer_exists(&doc, &missing), "exists missing"), "pointer exists false");
+    return;
+}
+
+fn check_formatting() -> Unit {
+    let spaced = " { \"b\" : 1 , \"a\" : [ true , null ] } ";
+    assert(expect_text(tess_json::json_minify(&spaced), "minify") == "{\"b\":1,\"a\":[true,null]}", "minify output");
+    let pretty = expect_text(tess_json::json_pretty(&spaced, 2), "pretty");
+    assert(pretty == "{\n  \"b\": 1,\n  \"a\": [\n    true,\n    null\n  ]\n}", "pretty output");
+    let canon = expect_text(tess_json::json_canonical(&spaced), "canonical");
+    assert(canon == "{\"a\":[true,null],\"b\":1}", "canonical output");
+    let bad_indent = expect_err_text(tess_json::json_pretty(&spaced, 9), "pretty bad indent");
+    assert(is_invalid_argument(bad_indent), "pretty bad indent error");
+    let bad_doc = "[";
+    let bad_parse = expect_err_text(tess_json::json_minify(&bad_doc), "minify bad doc");
+    assert(is_syntax_error(bad_parse), "minify bad doc error");
+    return;
+}
+
+fn check_pointer_getters() -> Unit {
+    let doc = "{\"name\":\"tess\",\"count\":42,\"exp\":1e2,\"flag\":true,\"none\":null,\"tags\":[\"a\",\"b\"],\"nested\":{\"x\":1}}";
+    let root = "";
+    assert(expect_text(tess_json::json_pointer_get(&doc, &root), "get root") == doc, "root get");
+    let p_name = "/name";
+    let p_count = "/count";
+    let p_exp = "/exp";
+    let p_flag = "/flag";
+    let p_none = "/none";
+    let p_tags = "/tags";
+    let p_nested = "/nested";
+
+    assert(expect_text(tess_json::json_pointer_get(&doc, &p_name), "get name") == "\"tess\"", "raw get");
+    assert(expect_text(call_get_string(doc, p_name), "get string") == "tess", "string getter");
+    assert(expect_int(call_get_int(doc, p_count), "get int") == 42, "int getter");
+    assert(expect_text(call_get_number(doc, p_exp), "get number") == "1e2", "number getter preserves text");
+    assert(expect_bool(call_get_bool(doc, p_flag), "get bool"), "bool getter");
+    assert(expect_bool(call_is_null(doc, p_none), "is null"), "null getter true");
+    assert(!expect_bool(call_is_null(doc, p_flag), "is null false"), "null getter false");
+    assert(expect_int(call_array_len(doc, p_tags), "array len") == 2, "array length");
+    assert(expect_int(call_object_len(doc, p_nested), "object len") == 1, "object length");
+    assert(expect_text(call_object_keys(doc, p_nested), "object keys") == "[\"x\"]", "object keys");
+    assert(expect_bool(call_object_has(doc, root, "missing"), "has missing") == false, "object has false");
+    assert(expect_bool(call_object_has(doc, root, "name"), "has name"), "object has true");
+
+    let bad_int = expect_err_int(tess_json::json_pointer_get_int(&doc, &p_name), "get int wrong type");
+    assert(is_type_mismatch(bad_int), "int getter type mismatch");
+    let missing = "/missing";
+    let nf = expect_err_text(tess_json::json_pointer_get(&doc, &missing), "get missing");
+    assert(is_not_found(nf), "getter not found");
+    return;
+}
+
+fn check_pointer_modify() -> Unit {
+    let doc = "{\"a\":1,\"tags\":[\"x\"]}";
+    let p_a = "/a";
+    let value = "5";
+    let replaced = expect_text(call_set(doc, p_a, value), "set existing");
+    assert(expect_int(call_get_int(replaced, p_a), "set read") == 5, "set replaced value");
+
+    let p_new = "/new";
+    let new_value = "{\"k\":true}";
+    let added = expect_text(call_set(doc, p_new, new_value), "set new");
+    assert(expect_bool(call_object_has(added, "", "new"), "new key") == true, "set added member");
+
+    let p_append = "/tags/-";
+    let item = "\"y\"";
+    let appended = expect_text(call_set(doc, p_append, item), "append array");
+    let p_tags = "/tags";
+    assert(expect_text(tess_json::json_pointer_get(&appended, &p_tags), "append read") == "[\"x\",\"y\"]", "array append");
+
+    let root = "";
+    let array_doc = "[1,2]";
+    assert(expect_text(call_set(doc, root, array_doc), "set root") == "[1,2]", "root replace");
+
+    let removed = expect_text(tess_json::json_pointer_remove(&doc, &p_a), "remove member");
+    assert(expect_bool(call_object_has(removed, "", "a"), "removed key") == false, "remove deleted member");
+    let p_tag0 = "/tags/0";
+    let removed_item = expect_text(tess_json::json_pointer_remove(&doc, &p_tag0), "remove array item");
+    assert(expect_text(tess_json::json_pointer_get(&removed_item, &p_tags), "removed item read") == "[]", "remove array item");
+
+    let root_err = expect_err_text(tess_json::json_pointer_remove(&doc, &root), "remove root");
+    assert(is_invalid_argument(root_err), "remove root invalid argument");
+    let missing_remove = "/missing";
+    let nf = expect_err_text(tess_json::json_pointer_remove(&doc, &missing_remove), "remove missing");
+    assert(is_not_found(nf), "remove missing not found");
+    let bad_value = "{";
+    let syn = expect_err_text(call_set(doc, p_a, bad_value), "set bad value");
+    assert(is_syntax_error(syn), "set bad value syntax error");
+    return;
+}
+
+fn check_escape_tools() -> Unit {
+    let raw = "a\"b\\c\nd";
+    let escaped = expect_text(tess_json::json_escape(&raw), "escape");
+    assert(escaped == "a\\\"b\\\\c\\nd", "escape output");
+    assert(expect_text(tess_json::json_unescape(&escaped), "unescape") == raw, "escape round trip");
+    let quoted = expect_text(tess_json::json_quote(&raw), "quote");
+    assert(quoted == "\"a\\\"b\\\\c\\nd\"", "quote output");
+    assert(expect_text(tess_json::json_unquote(&quoted), "unquote") == raw, "quote round trip");
+
+    let bad_escape = "\\q";
+    let e1 = expect_err_text(tess_json::json_unescape(&bad_escape), "bad escape");
+    assert(is_invalid_argument(e1), "unescape invalid argument");
+    let bad_quote = "plain";
+    let e2 = expect_err_text(tess_json::json_unquote(&bad_quote), "bad quote");
+    assert(is_invalid_argument(e2), "unquote invalid argument");
+    return;
+}
+
+fn main() -> Result<Unit, Error> {
+    check_metadata();
+    check_error_predicates();
+    check_validate_and_types();
+    check_formatting();
+    check_pointer_getters();
+    check_pointer_modify();
+    check_escape_tools();
+    print("json plugin smoke: ok\n");
+    return ok(());
+}

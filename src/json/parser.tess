@@ -1,0 +1,378 @@
+// Tess.Json 解析层（纯逻辑，无 extern 依赖）
+//
+// 按 RFC 8259 解析完整 JSON 文档为 pure::JsonValue AST：
+// - 字符串转义（含 `\uXXXX` 与 UTF-16 代理对）、字节级 UTF-8 原样保留；
+// - 数字保留源文本，严格校验语法（无前导零、指数与小数的合法性）；
+// - 对象成员保持源顺序并允许重复键；
+// - 嵌套深度超过 MAX_DEPTH 返回 `depth exceeded:`；
+// - 语法错误带 `line L column C (byte N)` 定位。
+
+import std::string;
+import "json.tess" as pure;
+
+/// 解析器状态：输入文本、当前字节偏移与当前嵌套深度。
+pub struct ParserState {
+    pub var text: String,
+    pub var pos: Int,
+    pub var depth: Int,
+}
+
+impl ParserState {
+    /// 当前字节（越界返回 -1）。
+    pub fn peek(self: &Self) -> Int {
+        if (self.pos >= self.text.len()) {
+            return -1;
+        }
+        return string::byte_at(self.text, self.pos);
+    }
+
+    /// 前进一个字节。
+    pub fn advance(self: &var Self) -> Unit {
+        self.pos += 1;
+        return;
+    }
+
+    /// 跳过 JSON 空白（空格、制表、换行、回车）。
+    pub fn skip_ws(self: &var Self) -> Unit {
+        var byte = self.peek();
+        while (byte == 32 || byte == 9 || byte == 10 || byte == 13) {
+            self.advance();
+            byte = self.peek();
+        }
+        return;
+    }
+
+    /// 当前位置的语法错误。
+    pub fn syntax_error(self: &Self, reason: String) -> Error {
+        return pure::syntax_error_at(self.text, self.pos, reason);
+    }
+
+    /// 尝试匹配字面量词；成功前进并返回 true，失败保持位置不变返回 false。
+    pub fn try_word(self: &var Self, word: String) -> Bool {
+        let start = self.pos;
+        let count = word.len();
+        if (start + count > self.text.len()) {
+            return false;
+        }
+        var index = 0;
+        while (index < count) {
+            if (string::byte_at(self.text, start + index) != string::byte_at(word, index)) {
+                return false;
+            }
+            index += 1;
+        }
+        self.pos = start + count;
+        return true;
+    }
+
+    /// 读取 4 位十六进制数（失败返回 -1，位置可能已前进）。
+    pub fn read_hex4(self: &var Self) -> Int {
+        var value = 0;
+        var index = 0;
+        while (index < 4) {
+            let byte = self.peek();
+            if (byte < 0) {
+                return -1;
+            }
+            let digit = pure::hex_value(byte);
+            if (digit < 0) {
+                return -1;
+            }
+            value = value * 16 + digit;
+            self.advance();
+            index += 1;
+        }
+        return value;
+    }
+
+    /// 解析一个 JSON 字符串（当前位置必须是 `"`）。
+    pub fn parse_string(self: &var Self) -> Result<String, Error> {
+        let start = self.pos;
+        self.advance();
+        var out = "";
+        while (true) {
+            let byte = self.peek();
+            if (byte < 0) {
+                return err(pure::syntax_error_at(self.text, start, "unterminated string"));
+            }
+            if (byte == 34) {
+                self.advance();
+                return ok(out);
+            }
+            if (byte < 32) {
+                return err(self.syntax_error("invalid control character in string"));
+            }
+            if (byte == 92) {
+                self.advance();
+                let escape_byte = self.peek();
+                if (escape_byte < 0) {
+                    return err(pure::syntax_error_at(self.text, start, "unterminated string"));
+                }
+                if (escape_byte == 34) {
+                    out = out + "\"";
+                    self.advance();
+                } else if (escape_byte == 92) {
+                    out = out + "\\";
+                    self.advance();
+                } else if (escape_byte == 47) {
+                    out = out + "/";
+                    self.advance();
+                } else if (escape_byte == 98) {
+                    out = pure::append_code_point(out, 8);
+                    self.advance();
+                } else if (escape_byte == 102) {
+                    out = pure::append_code_point(out, 12);
+                    self.advance();
+                } else if (escape_byte == 110) {
+                    out = pure::append_code_point(out, 10);
+                    self.advance();
+                } else if (escape_byte == 114) {
+                    out = pure::append_code_point(out, 13);
+                    self.advance();
+                } else if (escape_byte == 116) {
+                    out = pure::append_code_point(out, 9);
+                    self.advance();
+                } else if (escape_byte == 117) {
+                    self.advance();
+                    let high = self.read_hex4();
+                    if (high < 0) {
+                        return err(self.syntax_error("invalid unicode escape"));
+                    }
+                    if (high >= 55296 && high <= 56319) {
+                        if (self.peek() != 92) {
+                            return err(self.syntax_error("lone high surrogate"));
+                        }
+                        self.advance();
+                        if (self.peek() != 117) {
+                            return err(self.syntax_error("lone high surrogate"));
+                        }
+                        self.advance();
+                        let low = self.read_hex4();
+                        if (low < 56320 || low > 57343) {
+                            return err(self.syntax_error("invalid low surrogate"));
+                        }
+                        let combined = 65536 + (high - 55296) * 1024 + (low - 56320);
+                        out = pure::append_code_point(out, combined);
+                    } else if (high >= 56320 && high <= 57343) {
+                        return err(self.syntax_error("lone low surrogate"));
+                    } else {
+                        out = pure::append_code_point(out, high);
+                    }
+                } else {
+                    return err(self.syntax_error("invalid escape sequence"));
+                }
+            } else {
+                out = out + string::byte_slice(self.text, self.pos, self.pos + 1);
+                self.advance();
+            }
+        }
+        return err(self.syntax_error("unterminated string"));
+    }
+
+    /// 解析一个 JSON 数字，返回源文本。
+    pub fn parse_number_text(self: &var Self) -> Result<String, Error> {
+        let start = self.pos;
+        var byte = self.peek();
+        if (byte == 45) {
+            self.advance();
+            byte = self.peek();
+        }
+        if (byte == 48) {
+            self.advance();
+            byte = self.peek();
+            if (byte >= 48 && byte <= 57) {
+                return err(self.syntax_error("invalid number (leading zero)"));
+            }
+        } else if (byte >= 49 && byte <= 57) {
+            while (byte >= 48 && byte <= 57) {
+                self.advance();
+                byte = self.peek();
+            }
+        } else {
+            return err(self.syntax_error("invalid number"));
+        }
+        if (byte == 46) {
+            self.advance();
+            byte = self.peek();
+            if (byte < 48 || byte > 57) {
+                return err(self.syntax_error("invalid number (expected digit after decimal point)"));
+            }
+            while (byte >= 48 && byte <= 57) {
+                self.advance();
+                byte = self.peek();
+            }
+        }
+        if (byte == 101 || byte == 69) {
+            self.advance();
+            byte = self.peek();
+            if (byte == 43 || byte == 45) {
+                self.advance();
+                byte = self.peek();
+            }
+            if (byte < 48 || byte > 57) {
+                return err(self.syntax_error("invalid number (expected digit in exponent)"));
+            }
+            while (byte >= 48 && byte <= 57) {
+                self.advance();
+                byte = self.peek();
+            }
+        }
+        return ok(string::byte_slice(self.text, start, self.pos));
+    }
+
+    /// 进入一层容器并检查深度上限；超限返回错误。
+    pub fn enter_container(self: &var Self) -> Result<Unit, Error> {
+        self.depth += 1;
+        let limit: Int = pure::MAX_DEPTH;
+        if (self.depth > limit) {
+            return err(pure::depth_exceeded_at(self.text, self.pos, format("nesting deeper than {}", limit)));
+        }
+        return ok(());
+    }
+
+    /// 解析一个 JSON 值。
+    pub fn parse_value(self: &var Self) -> Result<pure::JsonValue, Error> {
+        self.skip_ws();
+        let byte = self.peek();
+        if (byte < 0) {
+            return err(self.syntax_error("unexpected end of input"));
+        }
+        if (byte == 34) {
+            let text = self.parse_string()?;
+            return ok(pure::JsonValue::JsonString(text));
+        }
+        if (byte == 123) {
+            return self.parse_object();
+        }
+        if (byte == 91) {
+            return self.parse_array();
+        }
+        if (byte == 116) {
+            let start = self.pos;
+            if (self.try_word("true")) {
+                return ok(pure::JsonValue::JsonBool(true));
+            }
+            return err(pure::syntax_error_at(self.text, start, "invalid literal"));
+        }
+        if (byte == 102) {
+            let start = self.pos;
+            if (self.try_word("false")) {
+                return ok(pure::JsonValue::JsonBool(false));
+            }
+            return err(pure::syntax_error_at(self.text, start, "invalid literal"));
+        }
+        if (byte == 110) {
+            let start = self.pos;
+            if (self.try_word("null")) {
+                return ok(pure::JsonValue::JsonNull);
+            }
+            return err(pure::syntax_error_at(self.text, start, "invalid literal"));
+        }
+        if (byte == 45 || (byte >= 48 && byte <= 57)) {
+            let raw = self.parse_number_text()?;
+            return ok(pure::JsonValue::JsonNumber(raw));
+        }
+        return err(self.syntax_error("unexpected character"));
+    }
+
+    /// 解析一个 JSON 数组（当前位置必须是 `[`）。
+    pub fn parse_array(self: &var Self) -> Result<pure::JsonValue, Error> {
+        self.enter_container()?;
+        self.advance();
+        var items: [pure::JsonValue] = [];
+        self.skip_ws();
+        let byte = self.peek();
+        if (byte == 93) {
+            self.advance();
+            self.depth -= 1;
+            return ok(pure::JsonValue::JsonArray(items));
+        }
+        while (true) {
+            let element = self.parse_value()?;
+            items.push(element);
+            self.skip_ws();
+            let next = self.peek();
+            if (next == 44) {
+                self.advance();
+                self.skip_ws();
+            } else if (next == 93) {
+                self.advance();
+                self.depth -= 1;
+                return ok(pure::JsonValue::JsonArray(items));
+            } else if (next < 0) {
+                return err(self.syntax_error("unexpected end of input"));
+            } else {
+                return err(self.syntax_error("expected ',' or ']'"));
+            }
+        }
+        return err(self.syntax_error("unexpected end of input"));
+    }
+
+    /// 解析一个 JSON 对象（当前位置必须是 `{`）。
+    pub fn parse_object(self: &var Self) -> Result<pure::JsonValue, Error> {
+        self.enter_container()?;
+        self.advance();
+        var members: [pure::JsonMember] = [];
+        self.skip_ws();
+        let byte = self.peek();
+        if (byte == 125) {
+            self.advance();
+            self.depth -= 1;
+            return ok(pure::JsonValue::JsonObject(members));
+        }
+        while (true) {
+            self.skip_ws();
+            let key_byte = self.peek();
+            if (key_byte < 0) {
+                return err(self.syntax_error("unexpected end of input"));
+            }
+            if (key_byte != 34) {
+                return err(self.syntax_error("expected string key"));
+            }
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if (self.peek() != 58) {
+                return err(self.syntax_error("expected ':'"));
+            }
+            self.advance();
+            let value = self.parse_value()?;
+            members.push(pure::JsonMember {
+                key: key,
+                value: value
+            });
+            self.skip_ws();
+            let next = self.peek();
+            if (next == 44) {
+                self.advance();
+            } else if (next == 125) {
+                self.advance();
+                self.depth -= 1;
+                return ok(pure::JsonValue::JsonObject(members));
+            } else if (next < 0) {
+                return err(self.syntax_error("unexpected end of input"));
+            } else {
+                return err(self.syntax_error("expected ',' or '}'"));
+            }
+        }
+        return err(self.syntax_error("unexpected end of input"));
+    }
+}
+
+/// 解析完整 JSON 文档：允许前后空白，拒绝尾随字符；失败返回带定位的错误。
+pub fn parse(text: String) -> Result<pure::JsonValue, Error> {
+    var state = ParserState {
+        text: text,
+        pos: 0,
+        depth: 0
+    };
+    state.skip_ws();
+    if (state.peek() < 0) {
+        return err(pure::syntax_error_at(state.text, state.pos, "empty input"));
+    }
+    let value = state.parse_value()?;
+    state.skip_ws();
+    if (state.pos < state.text.len()) {
+        return err(state.syntax_error("trailing characters"));
+    }
+    return ok(value);
+}

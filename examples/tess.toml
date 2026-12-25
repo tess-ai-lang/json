@@ -1,0 +1,9 @@
+[package]
+name = "tess_json_examples"
+version = "0.1.0"
+
+[build]
+plugin-mode = "static"
+
+[plugins.tess_json]
+tlb = "libs/tess.json.0.1.0.tlb"

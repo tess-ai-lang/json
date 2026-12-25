@@ -1,0 +1,381 @@
+// Tess.Json 封装层实测（仓库根目录运行：tessc test tests/json_backend_test.tess）
+// 直接导入 access.tess 源码（纯逻辑封装，无平台后端），覆盖：
+// 校验与类型、格式化（紧凑/美化/规范化）、JSON Pointer 解析与存在性、
+// 类型化取值（字符串/整数/数字/布尔/空/数组长度/对象长度/键列表/键存在）、
+// JSON Pointer 设置与删除、字符串转义工具以及全部错误类别。
+
+import "../src/json/access.tess" as access;
+import "../src/json/json.tess" as pure;
+
+// ---- 结果解包辅助 ----
+
+fn expect_text(result: Result<String, Error>, ctx: String) -> String {
+    match (result) {
+        case ok(value) => {
+            return value;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+    return "";
+}
+
+fn expect_int(result: Result<Int, Error>, ctx: String) -> Int {
+    match (result) {
+        case ok(value) => {
+            return value;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+    return 0;
+}
+
+fn expect_bool(result: Result<Bool, Error>, ctx: String) -> Bool {
+    match (result) {
+        case ok(value) => {
+            return value;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+    return false;
+}
+
+fn expect_err_text(result: Result<String, Error>, ctx: String) -> String {
+    match (result) {
+        case ok(_) => {
+            panic(format("{}: expected error, got ok", ctx));
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+    return "";
+}
+
+fn expect_err_int(result: Result<Int, Error>, ctx: String) -> String {
+    match (result) {
+        case ok(_) => {
+            panic(format("{}: expected error, got ok", ctx));
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+    return "";
+}
+
+fn expect_err_bool(result: Result<Bool, Error>, ctx: String) -> String {
+    match (result) {
+        case ok(_) => {
+            panic(format("{}: expected error, got ok", ctx));
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+    return "";
+}
+
+// ---- 测试数据 ----
+
+fn sample() -> String {
+    return "{\"name\":\"tess\",\"count\":42,\"real\":1.5,\"exp\":1e2,\"flag\":true,\"none\":null,\"tags\":[\"a\",\"b\"],\"nested\":{\"x\":{\"y\":[10,20]}},\"a/b\":1,\"c~d\":2}";
+}
+
+test "validation and root type" {
+    let doc = sample();
+    assert(access::is_valid(doc), "valid document");
+    let invalid = "{\"a\":}";
+    assert(!access::is_valid(invalid), "invalid document");
+    assert(!access::is_valid(""), "empty document invalid");
+
+    assert(expect_bool(access::validate(doc), "validate ok"), "validate returns true");
+    let e = expect_err_bool(access::validate(invalid), "validate invalid");
+    assert(e.contains("syntax error"), "validate error is syntax error");
+    assert(e.contains("line 1 column"), "validate error has position");
+    let empty = expect_err_bool(access::validate("  "), "validate empty");
+    assert(empty.contains("syntax error"), "empty validate error kind");
+
+    assert(expect_text(access::type_of(doc), "root type") == "object", "object type");
+    assert(expect_text(access::type_of("[1]"), "array type") == "array", "array type");
+    assert(expect_text(access::type_of("\"s\""), "string type") == "string", "string type");
+    assert(expect_text(access::type_of("12"), "number type") == "number", "number type");
+    assert(expect_text(access::type_of("false"), "bool type") == "boolean", "boolean type");
+    assert(expect_text(access::type_of("null"), "null type") == "null", "null type");
+    let bad = expect_err_text(access::type_of("{"), "type of invalid");
+    assert(bad.contains("syntax error"), "type error kind");
+}
+
+fn tokens_text(result: Result<[String], Error>, ctx: String) -> String {
+    match (result) {
+        case ok(tokens) => {
+            return join_tokens(tokens);
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+    return "";
+}
+
+fn join_tokens(tokens: [String]) -> String {
+    var out = "";
+    var index = 0;
+    while (index < tokens.len()) {
+        if (index > 0) {
+            out = out + "|";
+        }
+        out = out + tokens[index];
+        index += 1;
+    }
+    return out;
+}
+
+fn expect_err_tokens(result: Result<[String], Error>, ctx: String) -> String {
+    match (result) {
+        case ok(_) => {
+            panic(format("{}: expected error, got ok", ctx));
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+    return "";
+}
+
+test "pointer parsing and existence" {
+    let empty = tokens_text(access::parse_pointer(""), "empty pointer");
+    assert(empty == "", "empty pointer has no tokens");
+
+    let ab = tokens_text(access::parse_pointer("/a/b"), "ab pointer");
+    assert(ab == "a|b", "nested tokens decoded");
+
+    let slash = tokens_text(access::parse_pointer("/"), "slash pointer");
+    assert(slash == "", "root slash yields one empty token");
+
+    let escaped = tokens_text(access::parse_pointer("/a~1b/c~0d"), "escaped pointer");
+    assert(escaped == "a/b|c~d", "escaped tokens decoded");
+
+    let nested_escape = tokens_text(access::parse_pointer("/a~01b"), "single pass pointer");
+    assert(nested_escape == "a~1b", "~01 decodes to ~1");
+
+    let bad = expect_err_tokens(access::parse_pointer("abc"), "pointer without slash");
+    assert(pure::is_invalid_argument(bad), "missing leading slash invalid argument");
+    let bad2 = expect_err_tokens(access::parse_pointer("/~2"), "invalid tilde escape");
+    assert(pure::is_invalid_argument(bad2), "invalid tilde escape invalid argument");
+    let bad3 = expect_err_tokens(access::parse_pointer("/~"), "dangling tilde escape");
+    assert(pure::is_invalid_argument(bad3), "dangling tilde escape invalid argument");
+}
+
+test "pointer lookup and typed getters" {
+    let doc = sample();
+    assert(expect_text(access::pointer_get(doc, ""), "root get") == doc, "root pointer returns whole document");
+    assert(expect_text(access::pointer_get(doc, "/name"), "name raw") == "\"tess\"", "string raw value");
+    assert(expect_text(access::pointer_get(doc, "/nested/x/y"), "nested raw") == "[10,20]", "nested array raw");
+    assert(expect_text(access::pointer_get(doc, "/a~1b"), "escaped slash key") == "1", "~1 key");
+    assert(expect_text(access::pointer_get(doc, "/c~0d"), "escaped tilde key") == "2", "~0 key");
+
+    assert(expect_text(access::pointer_get_string(doc, "/name"), "get_string") == "tess", "get string value");
+    let ws = expect_err_text(access::pointer_get_string(doc, "/count"), "get_string number");
+    assert(pure::is_type_mismatch(ws), "get_string type mismatch");
+    let wm = expect_err_text(access::pointer_get_string(doc, "/missing"), "get_string missing");
+    assert(pure::is_not_found(wm), "get_string not found");
+
+    assert(expect_int(access::pointer_get_int(doc, "/count"), "get_int") == 42, "get int value");
+    let wi1 = expect_err_int(access::pointer_get_int(doc, "/real"), "get_int real");
+    assert(pure::is_type_mismatch(wi1), "get_int on fraction mismatch");
+    let wi2 = expect_err_int(access::pointer_get_int(doc, "/exp"), "get_int exp");
+    assert(pure::is_type_mismatch(wi2), "get_int on exponent mismatch");
+    let wi3 = expect_err_int(access::pointer_get_int(doc, "/name"), "get_int string");
+    assert(pure::is_type_mismatch(wi3), "get_int on string mismatch");
+    let wi4 = expect_err_int(access::pointer_get_int(doc, "/missing"), "get_int missing");
+    assert(pure::is_not_found(wi4), "get_int not found");
+
+    assert(expect_text(access::pointer_get_number(doc, "/real"), "get_number real") == "1.5", "get number fraction");
+    assert(expect_text(access::pointer_get_number(doc, "/exp"), "get_number exp") == "1e2", "get number exponent text");
+    assert(expect_text(access::pointer_get_number(doc, "/count"), "get_number int") == "42", "get number integer text");
+    let wn = expect_err_text(access::pointer_get_number(doc, "/name"), "get_number string");
+    assert(pure::is_type_mismatch(wn), "get_number type mismatch");
+
+    assert(expect_bool(access::pointer_get_bool(doc, "/flag"), "get_bool") == true, "get bool true");
+    let wb = expect_err_bool(access::pointer_get_bool(doc, "/none"), "get_bool null");
+    assert(pure::is_type_mismatch(wb), "get_bool type mismatch");
+
+    assert(expect_bool(access::pointer_is_null(doc, "/none"), "is_null none"), "null value is null");
+    assert(!expect_bool(access::pointer_is_null(doc, "/flag"), "is_null flag"), "bool value is not null");
+    let wnull = expect_err_bool(access::pointer_is_null(doc, "/missing"), "is_null missing");
+    assert(pure::is_not_found(wnull), "is_null missing not found");
+
+    assert(expect_text(access::pointer_type(doc, "/tags"), "type tags") == "array", "pointer type array");
+    assert(expect_text(access::pointer_type(doc, "/nested"), "type nested") == "object", "pointer type object");
+    assert(expect_text(access::pointer_type(doc, "/none"), "type none") == "null", "pointer type null");
+    assert(expect_text(access::pointer_type(doc, "/name"), "type name") == "string", "pointer type string");
+    assert(expect_text(access::pointer_type(doc, "/count"), "type count") == "number", "pointer type number");
+    assert(expect_text(access::pointer_type(doc, "/flag"), "type flag") == "boolean", "pointer type boolean");
+
+    assert(expect_bool(access::pointer_exists(doc, "/nested/x/y/1"), "exists nested") == true, "nested exists");
+    assert(expect_bool(access::pointer_exists(doc, "/nested/x/y/2"), "missing index") == false, "index out of range is absent");
+    assert(expect_bool(access::pointer_exists(doc, "/tags/-"), "append token absent") == false, "minus token is absent");
+    assert(expect_bool(access::pointer_exists(doc, "/name/0"), "scalar descend") == false, "cannot descend into scalar");
+    let wi = expect_err_bool(access::pointer_exists(doc, "/tags/01"), "leading zero index");
+    assert(pure::is_invalid_argument(wi), "invalid index token error");
+
+    let wg1 = expect_err_text(access::pointer_get(doc, "/tags/-"), "lookup minus");
+    assert(pure::is_not_found(wg1), "minus lookup not found");
+    let wg2 = expect_err_text(access::pointer_get(doc, "/tags/01"), "lookup leading zero");
+    assert(pure::is_invalid_argument(wg2), "leading zero invalid argument");
+    let wg3 = expect_err_text(access::pointer_get(doc, "/tags/abc"), "lookup non-numeric");
+    assert(pure::is_invalid_argument(wg3), "non-numeric index invalid argument");
+    let wg4 = expect_err_text(access::pointer_get(doc, "/tags/2"), "lookup out of range");
+    assert(pure::is_not_found(wg4), "out of range not found");
+    let wg5 = expect_err_text(access::pointer_get(doc, "/missing"), "lookup missing");
+    assert(pure::is_not_found(wg5), "missing key not found");
+    let wg6 = expect_err_text(access::pointer_get(doc, "/name/x"), "lookup scalar");
+    assert(pure::is_type_mismatch(wg6), "descend scalar type mismatch");
+
+    assert(expect_int(access::pointer_array_len(doc, "/tags"), "array_len") == 2, "array length");
+    assert(expect_int(access::pointer_array_len(doc, "/nested/x/y"), "array_len nested") == 2, "nested array length");
+    let wal = expect_err_int(access::pointer_array_len(doc, "/name"), "array_len string");
+    assert(pure::is_type_mismatch(wal), "array_len type mismatch");
+
+    assert(expect_int(access::pointer_object_len(doc, ""), "object_len root") == 10, "object member count");
+    assert(expect_int(access::pointer_object_len(doc, "/nested/x"), "object_len nested") == 1, "nested object count");
+    let wol = expect_err_int(access::pointer_object_len(doc, "/tags"), "object_len array");
+    assert(pure::is_type_mismatch(wol), "object_len type mismatch");
+
+    assert(expect_text(access::pointer_object_keys(doc, "/nested/x"), "keys nested") == "[\"y\"]", "nested object keys");
+    assert(expect_text(access::pointer_object_keys(doc, ""), "keys root").starts_with("[\"name\",\"count\","), "root keys order");
+    let wok = expect_err_text(access::pointer_object_keys(doc, "/tags"), "keys array");
+    assert(pure::is_type_mismatch(wok), "object_keys type mismatch");
+
+    assert(expect_bool(access::pointer_object_has(doc, "", "name"), "has name") == true, "object has key");
+    assert(expect_bool(access::pointer_object_has(doc, "", "missing"), "has missing") == false, "object lacks key");
+    assert(expect_bool(access::pointer_object_has(doc, "/nested/x", "y"), "has nested") == true, "nested object has key");
+    let woh = expect_err_bool(access::pointer_object_has(doc, "/tags", "0"), "has on array");
+    assert(pure::is_type_mismatch(woh), "object_has type mismatch");
+}
+
+test "pointer set" {
+    let doc = sample();
+    let replaced = expect_text(access::pointer_set(doc, "/count", "100"), "replace member");
+    assert(expect_int(access::pointer_get_int(replaced, "/count"), "replaced int") == 100, "replaced value readable");
+    assert(replaced.contains("\"count\":100"), "replaced member text");
+
+    let added = expect_text(access::pointer_set(doc, "/extra", "{\"k\":[1,2]}"), "add member");
+    assert(expect_bool(access::pointer_object_has(added, "", "extra"), "added key exists") == true, "added member present");
+    assert(expect_int(access::pointer_object_len(added, ""), "added len") == 11, "added member increases length");
+    assert(added.ends_with(",\"extra\":{\"k\":[1,2]}}"), "added member appended at end");
+
+    let nested = expect_text(access::pointer_set(doc, "/nested/x/z", "\"ok\""), "nested set");
+    assert(expect_text(access::pointer_get_string(nested, "/nested/x/z"), "nested set read") == "ok", "nested set value");
+
+    let nested_obj = expect_text(access::pointer_set(doc, "/nested/new", "[1]"), "nested add");
+    assert(expect_text(access::pointer_get(nested_obj, "/nested/new"), "nested add read") == "[1]", "nested object add");
+
+    let root = expect_text(access::pointer_set(doc, "", "[1,2]"), "root replace");
+    assert(root == "[1,2]", "root replacement");
+
+    let arr_replace = expect_text(access::pointer_set(doc, "/tags/1", "\"B\""), "array replace");
+    assert(expect_text(access::pointer_get(arr_replace, "/tags"), "array replace read") == "[\"a\",\"B\"]", "array element replaced");
+
+    let arr_append = expect_text(access::pointer_set(doc, "/tags/2", "\"c\""), "array append by index");
+    assert(expect_text(access::pointer_get(arr_append, "/tags"), "array append read") == "[\"a\",\"b\",\"c\"]", "array appended by index");
+
+    let arr_minus = expect_text(access::pointer_set(doc, "/tags/-", "\"d\""), "array append minus");
+    assert(expect_text(access::pointer_get(arr_minus, "/tags"), "array append minus read") == "[\"a\",\"b\",\"d\"]", "array appended by minus");
+
+    let dup_doc = "{\"dup\":1,\"dup\":2}";
+    let dup_set = expect_text(access::pointer_set(dup_doc, "/dup", "9"), "duplicate set");
+    assert(dup_set == "{\"dup\":9,\"dup\":2}", "set replaces first duplicate member");
+
+    let m1 = expect_err_text(access::pointer_set(doc, "/nested/absent/z", "1"), "missing intermediate");
+    assert(pure::is_not_found(m1), "set missing intermediate not found");
+    let m2 = expect_err_text(access::pointer_set(doc, "/name/x", "1"), "descend scalar");
+    assert(pure::is_type_mismatch(m2), "set descend scalar mismatch");
+    let m3 = expect_err_text(access::pointer_set(doc, "/tags/9", "1"), "index too large");
+    assert(pure::is_not_found(m3), "set index too large not found");
+    let m4 = expect_err_text(access::pointer_set(doc, "/tags/-/x", "1"), "minus not last");
+    assert(pure::is_not_found(m4), "minus intermediate not found");
+    let m5 = expect_err_text(access::pointer_set(doc, "/tags/01", "1"), "leading zero set");
+    assert(pure::is_invalid_argument(m5), "set leading zero invalid argument");
+    let m6 = expect_err_text(access::pointer_set(doc, "/count", "{"), "invalid value text");
+    assert(pure::is_syntax_error(m6), "set invalid value syntax error");
+    let m7 = expect_err_text(access::pointer_set(doc, "bad", "1"), "invalid pointer set");
+    assert(pure::is_invalid_argument(m7), "set invalid pointer argument");
+    let m8 = expect_err_text(access::pointer_set("{", "/a", "1"), "invalid document set");
+    assert(pure::is_syntax_error(m8), "set invalid document syntax error");
+}
+
+test "pointer remove" {
+    let doc = sample();
+    let removed = expect_text(access::pointer_remove(doc, "/count"), "remove member");
+    assert(expect_bool(access::pointer_object_has(removed, "", "count"), "count removed") == false, "removed member absent");
+    assert(expect_int(access::pointer_object_len(removed, ""), "removed len") == 9, "removed member decreases length");
+
+    let nested = expect_text(access::pointer_remove(doc, "/nested/x/y/0"), "remove nested item");
+    assert(expect_text(access::pointer_get(nested, "/nested/x/y"), "nested item read") == "[20]", "array item removed and shifted");
+
+    let tag = expect_text(access::pointer_remove(doc, "/tags/0"), "remove tag");
+    assert(expect_text(access::pointer_get(tag, "/tags"), "tag read") == "[\"b\"]", "array element removed");
+
+    let dup_doc = "{\"dup\":1,\"dup\":2}";
+    let dup_removed = expect_text(access::pointer_remove(dup_doc, "/dup"), "remove duplicate");
+    assert(dup_removed == "{\"dup\":2}", "remove deletes first duplicate member");
+
+    let r0 = expect_err_text(access::pointer_remove(doc, ""), "remove root");
+    assert(pure::is_invalid_argument(r0), "cannot remove root");
+    let r1 = expect_err_text(access::pointer_remove(doc, "/missing"), "remove missing");
+    assert(pure::is_not_found(r1), "remove missing not found");
+    let r2 = expect_err_text(access::pointer_remove(doc, "/tags/9"), "remove out of range");
+    assert(pure::is_not_found(r2), "remove index out of range not found");
+    let r3 = expect_err_text(access::pointer_remove(doc, "/tags/-"), "remove minus");
+    assert(pure::is_not_found(r3), "remove minus not found");
+    let r4 = expect_err_text(access::pointer_remove(doc, "/name/x"), "remove scalar descend");
+    assert(pure::is_type_mismatch(r4), "remove descend scalar mismatch");
+    let r5 = expect_err_text(access::pointer_remove(doc, "bad"), "remove invalid pointer");
+    assert(pure::is_invalid_argument(r5), "remove invalid pointer argument");
+    let r6 = expect_err_text(access::pointer_remove(doc, "/tags/01"), "remove leading zero");
+    assert(pure::is_invalid_argument(r6), "remove leading zero invalid argument");
+}
+
+test "formatting" {
+    let spaced = " { \"a\" : 1 , \"b\" : [ true , null ] } ";
+    assert(expect_text(access::minify(spaced), "minify") == "{\"a\":1,\"b\":[true,null]}", "minify output");
+
+    let pretty = expect_text(access::pretty("{\"a\":1}", 2), "pretty");
+    assert(pretty == "{\n  \"a\": 1\n}", "pretty indent 2");
+    let pretty_zero = expect_text(access::pretty("{\"a\":[1]}", 0), "pretty 0");
+    assert(pretty_zero == "{\n\"a\": [\n1\n]\n}", "pretty indent 0");
+    let p1 = expect_err_text(access::pretty(spaced, 9), "pretty too wide");
+    assert(pure::is_invalid_argument(p1), "pretty indent too wide");
+    let p2 = expect_err_text(access::pretty(spaced, -1), "pretty negative");
+    assert(pure::is_invalid_argument(p2), "pretty indent negative");
+    let p3 = expect_err_text(access::pretty("{", 2), "pretty invalid json");
+    assert(pure::is_syntax_error(p3), "pretty invalid document");
+
+    let canon = expect_text(access::canonical("{\"b\":1,\"a\":[{\"d\":1,\"c\":2}]}"), "canonical");
+    assert(canon == "{\"a\":[{\"c\":2,\"d\":1}],\"b\":1}", "canonical sorting");
+    let m = expect_err_text(access::minify("["), "minify invalid");
+    assert(pure::is_syntax_error(m), "minify invalid document");
+}
+
+test "escape helpers" {
+    let raw = "line\nquote \" slash \\ tab\t";
+    let escaped = access::escape(raw);
+    assert(escaped == "line\\nquote \\\" slash \\\\ tab\\t", "escape output");
+    assert(expect_text(access::unescape(escaped), "unescape") == raw, "escape round trip");
+
+    let quoted = access::quote(raw);
+    assert(quoted == "\"line\\nquote \\\" slash \\\\ tab\\t\"", "quote output");
+    assert(expect_text(access::unquote(quoted), "unquote") == raw, "quote round trip");
+
+    let bad_unescape = expect_err_text(access::unescape("\\q"), "bad escape");
+    assert(pure::is_invalid_argument(bad_unescape), "unescape invalid argument");
+    let bad_unquote = expect_err_text(access::unquote("plain"), "bad unquote");
+    assert(pure::is_invalid_argument(bad_unquote), "unquote invalid argument");
+}

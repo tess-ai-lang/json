@@ -1,0 +1,197 @@
+// Tess.Json 序列化层（纯逻辑，无 extern 依赖）
+//
+// 提供三种输出：
+// - 紧凑（compact/minify）：无多余空白，数字保留源文本，对象保持源顺序；
+// - 美化（pretty）：按 indent 宽度缩进（0..MAX_INDENT），空容器保持 `[]`/`{}`；
+// - 规范化（canonical）：递归按对象键字节序稳定排序后紧凑输出，便于比对与哈希。
+
+import "json.tess" as pure;
+
+fn repeat_space(count: Int) -> String {
+    var out = "";
+    var index = 0;
+    while (index < count) {
+        out = out + " ";
+        index += 1;
+    }
+    return out;
+}
+
+fn emit_compact(value: pure::JsonValue) -> String {
+    match (value) {
+        case JsonNull => {
+            return "null";
+        }
+        case JsonBool(inner) => {
+            if (inner) {
+                return "true";
+            }
+            return "false";
+        }
+        case JsonNumber(raw) => {
+            return raw;
+        }
+        case JsonString(text) => {
+            return pure::quote_text(text);
+        }
+        case JsonArray(items) => {
+            var out = "[";
+            var index = 0;
+            while (index < items.len()) {
+                if (index > 0) {
+                    out = out + ",";
+                }
+                out = out + emit_compact(items[index]);
+                index += 1;
+            }
+            return out + "]";
+        }
+        case JsonObject(members) => {
+            var out = "{";
+            var index = 0;
+            while (index < members.len()) {
+                if (index > 0) {
+                    out = out + ",";
+                }
+                out = out + pure::quote_text(members[index].key) + ":" + emit_compact(members[index].value);
+                index += 1;
+            }
+            return out + "}";
+        }
+    }
+    return "";
+}
+
+/// 紧凑序列化。
+pub fn to_compact(value: pure::JsonValue) -> String {
+    return emit_compact(value);
+}
+
+fn emit_pretty(value: pure::JsonValue, indent: Int, depth: Int) -> String {
+    match (value) {
+        case JsonArray(items) => {
+            if (items.len() == 0) {
+                return "[]";
+            }
+            let pad = repeat_space(indent * (depth + 1));
+            let close = repeat_space(indent * depth);
+            var out = "[\n";
+            var index = 0;
+            while (index < items.len()) {
+                out = out + pad + emit_pretty(items[index], indent, depth + 1);
+                if (index + 1 < items.len()) {
+                    out = out + ",";
+                }
+                out = out + "\n";
+                index += 1;
+            }
+            return out + close + "]";
+        }
+        case JsonObject(members) => {
+            if (members.len() == 0) {
+                return "{}";
+            }
+            let pad = repeat_space(indent * (depth + 1));
+            let close = repeat_space(indent * depth);
+            var out = "{\n";
+            var index = 0;
+            while (index < members.len()) {
+                out = out + pad + pure::quote_text(members[index].key) + ": " + emit_pretty(members[index].value, indent, depth + 1);
+                if (index + 1 < members.len()) {
+                    out = out + ",";
+                }
+                out = out + "\n";
+                index += 1;
+            }
+            return out + close + "}";
+        }
+        default => {
+            return emit_compact(value);
+        }
+    }
+    return "";
+}
+
+/// 美化序列化（indent 为每层空格数，允许 0..MAX_INDENT）。
+pub fn to_pretty(value: pure::JsonValue, indent: Int) -> Result<String, Error> {
+    let max_indent: Int = pure::MAX_INDENT;
+    if (indent < 0 || indent > max_indent) {
+        return err(Error::new(pure::invalid_argument_message(format("indent must be between 0 and {}", max_indent))));
+    }
+    return ok(emit_pretty(value, indent, 0));
+}
+
+fn compare_text(left: String, right: String) -> Int {
+    if (left < right) {
+        return -1;
+    }
+    if (left > right) {
+        return 1;
+    }
+    return 0;
+}
+
+fn sort_members(members: [pure::JsonMember]) -> [pure::JsonMember] {
+    var out: [pure::JsonMember] = [];
+    var index = 0;
+    while (index < members.len()) {
+        let item = members[index];
+        var inserted = false;
+        var next: [pure::JsonMember] = [];
+        var scan = 0;
+        while (scan < out.len()) {
+            let current = out[scan];
+            if (!inserted && compare_text(item.key, current.key) < 0) {
+                next.push(item);
+                inserted = true;
+            }
+            next.push(current);
+            scan += 1;
+        }
+        if (!inserted) {
+            next.push(item);
+        }
+        out = next;
+        index += 1;
+    }
+    return out;
+}
+
+fn emit_canonical(value: pure::JsonValue) -> String {
+    match (value) {
+        case JsonArray(items) => {
+            var out = "[";
+            var index = 0;
+            while (index < items.len()) {
+                if (index > 0) {
+                    out = out + ",";
+                }
+                out = out + emit_canonical(items[index]);
+                index += 1;
+            }
+            return out + "]";
+        }
+        case JsonObject(members) => {
+            let sorted = sort_members(members);
+            var out = "{";
+            var index = 0;
+            while (index < sorted.len()) {
+                if (index > 0) {
+                    out = out + ",";
+                }
+                out = out + pure::quote_text(sorted[index].key) + ":" + emit_canonical(sorted[index].value);
+                index += 1;
+            }
+            return out + "}";
+        }
+        default => {
+            return emit_compact(value);
+        }
+    }
+    return "";
+}
+
+/// 规范化序列化：对象键递归按字节序稳定排序，紧凑输出（重复键保持相对顺序）。
+pub fn to_canonical(value: pure::JsonValue) -> String {
+    return emit_canonical(value);
+}

@@ -1,0 +1,619 @@
+// Tess.Json 封装层（公开能力 API）
+//
+// 在纯逻辑层（json.tess）、解析层（parser.tess）与序列化层（serializer.tess）
+// 之上提供面向宿主的完整 JSON 能力：
+// - 校验、根类型、紧凑/美化/规范化输出；
+// - RFC 6901 JSON Pointer 解析、查找、存在性判断与类型化取值；
+// - JSON Pointer 设置（替换 / 对象新增 / 数组下标插入或 `-` 追加 / 根替换）与删除；
+// - 字符串转义、反转义、加引号与去引号。
+// 所有函数均为无状态文本 API，不依赖平台后端。
+
+import std::string;
+import "json.tess" as pure;
+import "parser.tess" as parser;
+import "serializer.tess" as serializer;
+
+// ---- 内部辅助 ----
+
+fn pointer_label(pointer: String) -> String {
+    if (pointer.len() == 0) {
+        return "(root)";
+    }
+    return pointer;
+}
+
+fn decode_token(raw: String) -> Result<String, Error> {
+    var out = "";
+    let length = raw.len();
+    var index = 0;
+    while (index < length) {
+        let byte = string::byte_at(raw, index);
+        if (byte == 126) {
+            if (index + 1 >= length) {
+                return err(Error::new(pure::invalid_argument_message("dangling '~' in JSON pointer token")));
+            }
+            let escape_byte = string::byte_at(raw, index + 1);
+            if (escape_byte == 48) {
+                out = out + "~";
+                index += 2;
+            } else if (escape_byte == 49) {
+                out = out + "/";
+                index += 2;
+            } else {
+                return err(Error::new(pure::invalid_argument_message(format("invalid '~' escape in JSON pointer token '{}'", raw))));
+            }
+        } else {
+            out = out + string::byte_slice(raw, index, index + 1);
+            index += 1;
+        }
+    }
+    return ok(out);
+}
+
+/// 解析 RFC 6901 JSON Pointer：空串表示根；否则以 `/` 起始，`~1` 表示 `/`，`~0` 表示 `~`。
+pub fn parse_pointer(pointer: String) -> Result<[String], Error> {
+    if (pointer.len() == 0) {
+        let empty: [String] = [];
+        return ok(empty);
+    }
+    if (string::byte_at(pointer, 0) != 47) {
+        return err(Error::new(pure::invalid_argument_message("JSON pointer must be empty or start with '/'")));
+    }
+    var tokens: [String] = [];
+    let length = pointer.len();
+    var index = 1;
+    var raw = "";
+    while (index <= length) {
+        if (index == length || string::byte_at(pointer, index) == 47) {
+            let token = decode_token(raw)?;
+            tokens.push(token);
+            raw = "";
+            index += 1;
+        } else {
+            raw = raw + string::byte_slice(pointer, index, index + 1);
+            index += 1;
+        }
+    }
+    return ok(tokens);
+}
+
+fn parse_array_index(token: String) -> Result<Int, Error> {
+    let length = token.len();
+    if (length == 0) {
+        return err(Error::new(pure::invalid_argument_message("empty array index in JSON pointer")));
+    }
+    if (length > 1 && string::byte_at(token, 0) == 48) {
+        return err(Error::new(pure::invalid_argument_message(format("invalid array index '{}' (leading zero)", token))));
+    }
+    var index = 0;
+    while (index < length) {
+        let byte = string::byte_at(token, index);
+        if (byte < 48 || byte > 57) {
+            return err(Error::new(pure::invalid_argument_message(format("invalid array index '{}'", token))));
+        }
+        index += 1;
+    }
+    match (token.parse_int()) {
+        case some(value) => {
+            return ok(value);
+        }
+        case none => {
+            return err(Error::new(pure::invalid_argument_message(format("invalid array index '{}'", token))));
+        }
+    }
+    return err(Error::new(pure::invalid_argument_message(format("invalid array index '{}'", token))));
+}
+
+fn expected_error(expected: String, pointer: String, found: String) -> Error {
+    return Error::new(pure::type_mismatch_message(format("expected {} at '{}', found {}", expected, pointer_label(pointer), found)));
+}
+
+fn missing_error(pointer: String) -> Error {
+    return Error::new(pure::not_found_message(format("no value at JSON pointer '{}'", pointer_label(pointer))));
+}
+
+fn lookup_at(value: pure::JsonValue, tokens: [String], index: Int, pointer: String) -> Result<pure::JsonValue, Error> {
+    if (index >= tokens.len()) {
+        return ok(value);
+    }
+    let token = tokens[index];
+    let kind = pure::value_type_name(value);
+    match (value) {
+        case JsonObject(members) => {
+            var found = -1;
+            var scan = 0;
+            while (scan < members.len()) {
+                if (members[scan].key == token) {
+                    found = scan;
+                    break;
+                }
+                scan += 1;
+            }
+            if (found < 0) {
+                return err(missing_error(pointer));
+            }
+            return lookup_at(members[found].value, tokens, index + 1, pointer);
+        }
+        case JsonArray(items) => {
+            if (token == "-") {
+                return err(missing_error(pointer));
+            }
+            let position = parse_array_index(token)?;
+            if (position >= items.len()) {
+                return err(missing_error(pointer));
+            }
+            return lookup_at(items[position], tokens, index + 1, pointer);
+        }
+        default => {
+            return err(Error::new(pure::type_mismatch_message(format("cannot look up member '{}' in {} at '{}'", token, kind, pointer_label(pointer)))));
+        }
+    }
+    return err(missing_error(pointer));
+}
+
+fn require_value(text: String, pointer: String) -> Result<pure::JsonValue, Error> {
+    let root = parser::parse(text)?;
+    let tokens = parse_pointer(pointer)?;
+    return lookup_at(root, tokens, 0, pointer);
+}
+
+fn exists_at(value: pure::JsonValue, tokens: [String], index: Int) -> Result<Bool, Error> {
+    if (index >= tokens.len()) {
+        return ok(true);
+    }
+    let token = tokens[index];
+    match (value) {
+        case JsonObject(members) => {
+            var scan = 0;
+            while (scan < members.len()) {
+                if (members[scan].key == token) {
+                    return exists_at(members[scan].value, tokens, index + 1);
+                }
+                scan += 1;
+            }
+            return ok(false);
+        }
+        case JsonArray(items) => {
+            if (token == "-") {
+                return ok(false);
+            }
+            let position = parse_array_index(token)?;
+            if (position >= items.len()) {
+                return ok(false);
+            }
+            return exists_at(items[position], tokens, index + 1);
+        }
+        default => {
+            return ok(false);
+        }
+    }
+    return ok(false);
+}
+
+fn replace_member(members: [pure::JsonMember], at: Int, new_value: pure::JsonValue) -> [pure::JsonMember] {
+    var out: [pure::JsonMember] = [];
+    var index = 0;
+    while (index < members.len()) {
+        if (index == at) {
+            out.push(pure::JsonMember {
+                key: members[index].key,
+                value: new_value
+            });
+        } else {
+            out.push(members[index]);
+        }
+        index += 1;
+    }
+    return out;
+}
+
+fn replace_item(items: [pure::JsonValue], at: Int, new_value: pure::JsonValue) -> [pure::JsonValue] {
+    var out: [pure::JsonValue] = [];
+    var index = 0;
+    while (index < items.len()) {
+        if (index == at) {
+            out.push(new_value);
+        } else {
+            out.push(items[index]);
+        }
+        index += 1;
+    }
+    return out;
+}
+
+fn set_at(value: pure::JsonValue, tokens: [String], index: Int, new_value: pure::JsonValue, pointer: String) -> Result<pure::JsonValue, Error> {
+    if (index >= tokens.len()) {
+        return ok(new_value);
+    }
+    let token = tokens[index];
+    let last = index + 1 == tokens.len();
+    let kind = pure::value_type_name(value);
+    match (value) {
+        case JsonObject(members) => {
+            var found = -1;
+            var scan = 0;
+            while (scan < members.len()) {
+                if (members[scan].key == token) {
+                    found = scan;
+                    break;
+                }
+                scan += 1;
+            }
+            if (found >= 0) {
+                let updated = set_at(members[found].value, tokens, index + 1, new_value, pointer)?;
+                return ok(pure::JsonValue::JsonObject(replace_member(members, found, updated)));
+            }
+            if (last) {
+                var next = members;
+                next.push(pure::JsonMember {
+                    key: token,
+                    value: new_value
+                });
+                return ok(pure::JsonValue::JsonObject(next));
+            }
+            return err(missing_error(pointer));
+        }
+        case JsonArray(items) => {
+            if (token == "-") {
+                if (!last) {
+                    return err(missing_error(pointer));
+                }
+                var next = items;
+                next.push(new_value);
+                return ok(pure::JsonValue::JsonArray(next));
+            }
+            let position = parse_array_index(token)?;
+            if (position < items.len()) {
+                let updated = set_at(items[position], tokens, index + 1, new_value, pointer)?;
+                return ok(pure::JsonValue::JsonArray(replace_item(items, position, updated)));
+            }
+            if (position == items.len() && last) {
+                var next = items;
+                next.push(new_value);
+                return ok(pure::JsonValue::JsonArray(next));
+            }
+            return err(missing_error(pointer));
+        }
+        default => {
+            return err(Error::new(pure::type_mismatch_message(format("cannot set member '{}' in {} at '{}'", token, kind, pointer_label(pointer)))));
+        }
+    }
+    return err(missing_error(pointer));
+}
+
+fn remove_at(value: pure::JsonValue, tokens: [String], index: Int, pointer: String) -> Result<pure::JsonValue, Error> {
+    let token = tokens[index];
+    let last = index + 1 == tokens.len();
+    let kind = pure::value_type_name(value);
+    match (value) {
+        case JsonObject(members) => {
+            var found = -1;
+            var scan = 0;
+            while (scan < members.len()) {
+                if (members[scan].key == token) {
+                    found = scan;
+                    break;
+                }
+                scan += 1;
+            }
+            if (found < 0) {
+                return err(missing_error(pointer));
+            }
+            if (last) {
+                var next: [pure::JsonMember] = [];
+                var keep = 0;
+                while (keep < members.len()) {
+                    if (keep != found) {
+                        next.push(members[keep]);
+                    }
+                    keep += 1;
+                }
+                return ok(pure::JsonValue::JsonObject(next));
+            }
+            let updated = remove_at(members[found].value, tokens, index + 1, pointer)?;
+            return ok(pure::JsonValue::JsonObject(replace_member(members, found, updated)));
+        }
+        case JsonArray(items) => {
+            if (token == "-") {
+                return err(missing_error(pointer));
+            }
+            let position = parse_array_index(token)?;
+            if (position >= items.len()) {
+                return err(missing_error(pointer));
+            }
+            if (last) {
+                var next: [pure::JsonValue] = [];
+                var keep = 0;
+                while (keep < items.len()) {
+                    if (keep != position) {
+                        next.push(items[keep]);
+                    }
+                    keep += 1;
+                }
+                return ok(pure::JsonValue::JsonArray(next));
+            }
+            let updated = remove_at(items[position], tokens, index + 1, pointer)?;
+            return ok(pure::JsonValue::JsonArray(replace_item(items, position, updated)));
+        }
+        default => {
+            return err(Error::new(pure::type_mismatch_message(format("cannot remove member '{}' in {} at '{}'", token, kind, pointer_label(pointer)))));
+        }
+    }
+    return err(missing_error(pointer));
+}
+
+// ---- 公开 API：校验与类型 ----
+
+/// 文本是否为合法 JSON 文档（失败返回 false，不暴露错误详情）。
+pub fn is_valid(text: String) -> Bool {
+    match (parser::parse(text)) {
+        case ok(_) => {
+            return true;
+        }
+        case err(_) => {
+            return false;
+        }
+    }
+    return false;
+}
+
+/// 校验 JSON 文档；合法返回 true，非法返回带定位的 `syntax error:` / `depth exceeded:` 错误。
+pub fn validate(text: String) -> Result<Bool, Error> {
+    let parsed = parser::parse(text)?;
+    return ok(true);
+}
+
+/// 根值的 JSON 类型名（null / boolean / number / string / array / object）。
+pub fn type_of(text: String) -> Result<String, Error> {
+    let parsed = parser::parse(text)?;
+    return ok(pure::value_type_name(parsed));
+}
+
+/// 指定 JSON Pointer 处值的类型名。
+pub fn pointer_type(text: String, pointer: String) -> Result<String, Error> {
+    let found = require_value(text, pointer)?;
+    return ok(pure::value_type_name(found));
+}
+
+/// JSON Pointer 指向的值是否存在（缺失返回 false，不报 not found）。
+pub fn pointer_exists(text: String, pointer: String) -> Result<Bool, Error> {
+    let root = parser::parse(text)?;
+    let tokens = parse_pointer(pointer)?;
+    return exists_at(root, tokens, 0);
+}
+
+// ---- 公开 API：格式化 ----
+
+/// 紧凑输出（去除多余空白，对象保持源顺序，数字保留源文本）。
+pub fn minify(text: String) -> Result<String, Error> {
+    let parsed = parser::parse(text)?;
+    return ok(serializer::to_compact(parsed));
+}
+
+/// 美化输出（indent 为每层空格数，允许 0..MAX_INDENT）。
+pub fn pretty(text: String, indent: Int) -> Result<String, Error> {
+    let max_indent: Int = pure::MAX_INDENT;
+    if (indent < 0 || indent > max_indent) {
+        return err(Error::new(pure::invalid_argument_message(format("indent must be between 0 and {}", max_indent))));
+    }
+    let parsed = parser::parse(text)?;
+    return serializer::to_pretty(parsed, indent);
+}
+
+/// 规范化输出（对象键递归按字节序稳定排序，紧凑输出）。
+pub fn canonical(text: String) -> Result<String, Error> {
+    let parsed = parser::parse(text)?;
+    return ok(serializer::to_canonical(parsed));
+}
+
+// ---- 公开 API：JSON Pointer 取值 ----
+
+/// 取 JSON Pointer 处的值并紧凑序列化（根指针 "" 返回整份文档的紧凑文本）。
+pub fn pointer_get(text: String, pointer: String) -> Result<String, Error> {
+    let found = require_value(text, pointer)?;
+    return ok(serializer::to_compact(found));
+}
+
+/// 取 JSON Pointer 处的字符串值；类型不符返回 `type mismatch:`。
+pub fn pointer_get_string(text: String, pointer: String) -> Result<String, Error> {
+    let found = require_value(text, pointer)?;
+    let kind = pure::value_type_name(found);
+    match (found) {
+        case JsonString(inner) => {
+            return ok(inner);
+        }
+        default => {
+            return err(expected_error("string", pointer, kind));
+        }
+    }
+    return err(expected_error("string", pointer, kind));
+}
+
+/// 取 JSON Pointer 处的整数值（仅接受可直接解析为 Int 的整数形式数字）。
+pub fn pointer_get_int(text: String, pointer: String) -> Result<Int, Error> {
+    let found = require_value(text, pointer)?;
+    let kind = pure::value_type_name(found);
+    match (found) {
+        case JsonNumber(raw) => {
+            match (raw.parse_int()) {
+                case some(value) => {
+                    return ok(value);
+                }
+                case none => {
+                    return err(expected_error("integer", pointer, format("number {}", raw)));
+                }
+            }
+            return err(expected_error("integer", pointer, format("number {}", raw)));
+        }
+        default => {
+            return err(expected_error("integer", pointer, kind));
+        }
+    }
+    return err(expected_error("integer", pointer, kind));
+}
+
+/// 取 JSON Pointer 处数字的源文本（如 `1e2`、`-0`、`1.0` 原样返回）。
+pub fn pointer_get_number(text: String, pointer: String) -> Result<String, Error> {
+    let found = require_value(text, pointer)?;
+    let kind = pure::value_type_name(found);
+    match (found) {
+        case JsonNumber(raw) => {
+            return ok(raw);
+        }
+        default => {
+            return err(expected_error("number", pointer, kind));
+        }
+    }
+    return err(expected_error("number", pointer, kind));
+}
+
+/// 取 JSON Pointer 处的布尔值。
+pub fn pointer_get_bool(text: String, pointer: String) -> Result<Bool, Error> {
+    let found = require_value(text, pointer)?;
+    let kind = pure::value_type_name(found);
+    match (found) {
+        case JsonBool(inner) => {
+            return ok(inner);
+        }
+        default => {
+            return err(expected_error("boolean", pointer, kind));
+        }
+    }
+    return err(expected_error("boolean", pointer, kind));
+}
+
+/// JSON Pointer 处的值是否为 null（其它类型返回 false；路径缺失仍报错）。
+pub fn pointer_is_null(text: String, pointer: String) -> Result<Bool, Error> {
+    let found = require_value(text, pointer)?;
+    match (found) {
+        case JsonNull => {
+            return ok(true);
+        }
+        default => {
+            return ok(false);
+        }
+    }
+    return ok(false);
+}
+
+/// 取 JSON Pointer 处数组的长度。
+pub fn pointer_array_len(text: String, pointer: String) -> Result<Int, Error> {
+    let found = require_value(text, pointer)?;
+    let kind = pure::value_type_name(found);
+    match (found) {
+        case JsonArray(items) => {
+            return ok(items.len());
+        }
+        default => {
+            return err(expected_error("array", pointer, kind));
+        }
+    }
+    return err(expected_error("array", pointer, kind));
+}
+
+/// 取 JSON Pointer 处对象的成员数量（重复键按源条目计数）。
+pub fn pointer_object_len(text: String, pointer: String) -> Result<Int, Error> {
+    let found = require_value(text, pointer)?;
+    let kind = pure::value_type_name(found);
+    match (found) {
+        case JsonObject(members) => {
+            return ok(members.len());
+        }
+        default => {
+            return err(expected_error("object", pointer, kind));
+        }
+    }
+    return err(expected_error("object", pointer, kind));
+}
+
+/// 取 JSON Pointer 处对象的键列表（JSON 字符串数组，保持源顺序，含重复键）。
+pub fn pointer_object_keys(text: String, pointer: String) -> Result<String, Error> {
+    let found = require_value(text, pointer)?;
+    let kind = pure::value_type_name(found);
+    match (found) {
+        case JsonObject(members) => {
+            var out = "[";
+            var index = 0;
+            while (index < members.len()) {
+                if (index > 0) {
+                    out = out + ",";
+                }
+                out = out + pure::quote_text(members[index].key);
+                index += 1;
+            }
+            return ok(out + "]");
+        }
+        default => {
+            return err(expected_error("object", pointer, kind));
+        }
+    }
+    return err(expected_error("object", pointer, kind));
+}
+
+/// JSON Pointer 处对象是否包含指定键（精确匹配，区分大小写）。
+pub fn pointer_object_has(text: String, pointer: String, key: String) -> Result<Bool, Error> {
+    let found = require_value(text, pointer)?;
+    let kind = pure::value_type_name(found);
+    match (found) {
+        case JsonObject(members) => {
+            var index = 0;
+            while (index < members.len()) {
+                if (members[index].key == key) {
+                    return ok(true);
+                }
+                index += 1;
+            }
+            return ok(false);
+        }
+        default => {
+            return err(expected_error("object", pointer, kind));
+        }
+    }
+    return err(expected_error("object", pointer, kind));
+}
+
+// ---- 公开 API：JSON Pointer 修改 ----
+
+/// 在 JSON Pointer 处设置新值（value_text 必须是合法 JSON）：
+/// 对象成员存在则替换、缺失则在末尾新增；数组下标 < 长度替换、== 长度且为末级时追加、`-` 末级追加；
+/// 根指针 "" 替换整份文档；返回紧凑 JSON 文本。
+pub fn pointer_set(text: String, pointer: String, value_text: String) -> Result<String, Error> {
+    let root = parser::parse(text)?;
+    let tokens = parse_pointer(pointer)?;
+    let new_value = parser::parse(value_text)?;
+    let updated = set_at(root, tokens, 0, new_value, pointer)?;
+    return ok(serializer::to_compact(updated));
+}
+
+/// 删除 JSON Pointer 处的值（不允许删除根；对象删除首个匹配成员；数组元素删除后左移），返回紧凑 JSON 文本。
+pub fn pointer_remove(text: String, pointer: String) -> Result<String, Error> {
+    let root = parser::parse(text)?;
+    let tokens = parse_pointer(pointer)?;
+    if (tokens.len() == 0) {
+        return err(Error::new(pure::invalid_argument_message("cannot remove the root value")));
+    }
+    let updated = remove_at(root, tokens, 0, pointer)?;
+    return ok(serializer::to_compact(updated));
+}
+
+// ---- 公开 API：字符串转义工具 ----
+
+/// 转义字符串内容（不加引号）。
+pub fn escape(text: String) -> String {
+    return pure::escape_text(text);
+}
+
+/// 反转义 JSON 字符串内容（不含两侧引号）。
+pub fn unescape(text: String) -> Result<String, Error> {
+    return pure::unescape_text(text);
+}
+
+/// 加 JSON 双引号并转义。
+pub fn quote(text: String) -> String {
+    return pure::quote_text(text);
+}
+
+/// 去掉 JSON 字符串字面量两侧引号并反转义。
+pub fn unquote(text: String) -> Result<String, Error> {
+    return pure::unquote_text(text);
+}

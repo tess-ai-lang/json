@@ -1,0 +1,52 @@
+[package]
+name = "tess_json"
+version = "0.1.0"
+
+[lib]
+kind = "cdylib"
+root = "src/json/tess.json.tess"
+abi = "c"
+abi-version = 1
+
+[lib.exports]
+package_name = { symbol = "tess_json_package_name" }
+package_version = { symbol = "tess_json_package_version" }
+package_platform = { symbol = "tess_json_package_platform" }
+max_depth = { symbol = "tess_json_max_depth" }
+max_indent = { symbol = "tess_json_max_indent" }
+is_error_kind = { symbol = "tess_json_is_error_kind" }
+is_syntax_error = { symbol = "tess_json_is_syntax_error" }
+is_invalid_argument = { symbol = "tess_json_is_invalid_argument" }
+is_not_found = { symbol = "tess_json_is_not_found" }
+is_type_mismatch = { symbol = "tess_json_is_type_mismatch" }
+is_depth_exceeded = { symbol = "tess_json_is_depth_exceeded" }
+json_is_valid = { symbol = "tess_json_json_is_valid" }
+json_validate = { symbol = "tess_json_json_validate" }
+json_type = { symbol = "tess_json_json_type" }
+json_pointer_type = { symbol = "tess_json_json_pointer_type" }
+json_pointer_exists = { symbol = "tess_json_json_pointer_exists" }
+json_minify = { symbol = "tess_json_json_minify" }
+json_pretty = { symbol = "tess_json_json_pretty" }
+json_canonical = { symbol = "tess_json_json_canonical" }
+json_pointer_get = { symbol = "tess_json_json_pointer_get" }
+json_pointer_get_string = { symbol = "tess_json_json_pointer_get_string" }
+json_pointer_get_int = { symbol = "tess_json_json_pointer_get_int" }
+json_pointer_get_number = { symbol = "tess_json_json_pointer_get_number" }
+json_pointer_get_bool = { symbol = "tess_json_json_pointer_get_bool" }
+json_pointer_is_null = { symbol = "tess_json_json_pointer_is_null" }
+json_pointer_array_len = { symbol = "tess_json_json_pointer_array_len" }
+json_pointer_object_len = { symbol = "tess_json_json_pointer_object_len" }
+json_pointer_object_keys = { symbol = "tess_json_json_pointer_object_keys" }
+json_pointer_object_has = { symbol = "tess_json_json_pointer_object_has" }
+json_pointer_set = { symbol = "tess_json_json_pointer_set" }
+json_pointer_remove = { symbol = "tess_json_json_pointer_remove" }
+json_escape = { symbol = "tess_json_json_escape" }
+json_unescape = { symbol = "tess_json_json_unescape" }
+json_quote = { symbol = "tess_json_json_quote" }
+json_unquote = { symbol = "tess_json_json_unquote" }
+
+[build]
+plugin-mode = "static"
+
+[plugins.tess_json]
+tlb = "dist/tess.json.0.1.0.tlb"

@@ -1,0 +1,325 @@
+// Tess.Json 纯逻辑层单元测试（仓库根目录运行：tessc test tests/json_logic_test.tess）
+// 直接导入纯逻辑层源码（json.tess / parser.tess / serializer.tess），不依赖插件清单。
+// 覆盖：错误消息与类别判定、行列定位、十六进制/码点工具、转义/反转义/引号、
+// JSON 解析与紧凑/美化/规范化序列化、语法错误定位与深度上限。
+
+import "../src/json/json.tess" as pure;
+import "../src/json/parser.tess" as parser;
+import "../src/json/serializer.tess" as serializer;
+
+fn ok_text(result: Result<String, Error>, ctx: String) -> String {
+    match (result) {
+        case ok(value) => {
+            return value;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+    return "";
+}
+
+fn expect_err_text(result: Result<String, Error>, ctx: String) -> String {
+    match (result) {
+        case ok(value) => {
+            panic(format("{}: expected error, got ok", ctx));
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+    return "";
+}
+
+fn parse_compact(text: String, ctx: String) -> String {
+    match (parser::parse(text)) {
+        case ok(value) => {
+            return serializer::to_compact(value);
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+    return "";
+}
+
+fn parse_err(text: String, ctx: String) -> String {
+    match (parser::parse(text)) {
+        case ok(_) => {
+            panic(format("{}: expected parse error", ctx));
+        }
+        case err(e) => {
+            return e.message;
+        }
+    }
+    return "";
+}
+
+fn parse_type(text: String, ctx: String) -> String {
+    match (parser::parse(text)) {
+        case ok(value) => {
+            return pure::value_type_name(value);
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+    return "";
+}
+
+fn parse_value_or_panic(text: String, ctx: String) -> pure::JsonValue {
+    match (parser::parse(text)) {
+        case ok(value) => {
+            return value;
+        }
+        case err(e) => {
+            panic(format("{}: {}", ctx, e.message));
+        }
+    }
+    return pure::JsonValue::JsonNull;
+}
+
+fn nested_arrays(depth: Int, inner: String) -> String {
+    var out = "";
+    var index = 0;
+    while (index < depth) {
+        out = out + "[";
+        index += 1;
+    }
+    out = out + inner;
+    index = 0;
+    while (index < depth) {
+        out = out + "]";
+        index += 1;
+    }
+    return out;
+}
+
+test "error messages and kinds" {
+    let syn = pure::syntax_error_message("bad token");
+    assert(syn == "syntax error: bad token", "syntax message");
+    assert(pure::is_syntax_error(syn), "is_syntax_error true");
+    assert(!pure::is_invalid_argument(syn), "syntax is not invalid argument");
+
+    let inv = pure::invalid_argument_message("bad pointer");
+    assert(inv == "invalid argument: bad pointer", "invalid argument message");
+    assert(!pure::is_syntax_error(inv), "invalid argument is not syntax");
+
+    let nf = pure::not_found_message("no value");
+    assert(nf == "not found: no value", "not found message");
+    assert(pure::is_not_found(nf), "is_not_found true");
+
+    let tm = pure::type_mismatch_message("expected string");
+    assert(tm == "type mismatch: expected string", "type mismatch message");
+    assert(pure::is_type_mismatch(tm), "is_type_mismatch true");
+
+    let de = pure::depth_exceeded_message("too deep");
+    assert(de == "depth exceeded: too deep", "depth exceeded message");
+    assert(pure::is_depth_exceeded(de), "is_depth_exceeded true");
+
+    assert(pure::is_error_kind(tm, "type mismatch"), "generic kind match");
+    assert(!pure::is_error_kind(tm, "type"), "kind requires colon-space boundary");
+    assert(pure::error_message("custom", "detail") == "custom: detail", "custom message");
+}
+
+test "line column and positioned errors" {
+    let text = "ab\ncd";
+    assert(pure::line_column(text, 0) == "line 1 column 1", "start position");
+    assert(pure::line_column(text, 3) == "line 2 column 1", "line 2 start");
+    assert(pure::line_column(text, 4) == "line 2 column 2", "line 2 column 2");
+    assert(pure::line_column(text, 999) == "line 2 column 3", "offset clamped to length");
+    let e = pure::syntax_error_at(text, 3, "bad");
+    assert(pure::is_syntax_error(e.message), "positioned error kind");
+    assert(e.message.contains("line 2 column 1 (byte 3)"), "positioned error detail");
+    let d = pure::depth_exceeded_at(text, 0, "deep");
+    assert(pure::is_depth_exceeded(d.message), "positioned depth error kind");
+    assert(d.message.contains("(byte 0)"), "positioned depth offset");
+}
+
+test "hex and code point helpers" {
+    assert(pure::hex_digit(0) == "0", "hex 0");
+    assert(pure::hex_digit(10) == "a", "hex a");
+    assert(pure::hex_digit(15) == "f", "hex f");
+    assert(pure::hex_value(48) == 0, "digit 0");
+    assert(pure::hex_value(57) == 9, "digit 9");
+    assert(pure::hex_value(97) == 10, "lower a");
+    assert(pure::hex_value(70) == 15, "upper F");
+    assert(pure::hex_value(71) == -1, "invalid G");
+
+    let hex = "4F60";
+    assert(pure::read_hex4(hex, 0) == 20320, "read u4F60");
+    let bad = "4G60";
+    assert(pure::read_hex4(bad, 0) == -1, "read invalid hex");
+    let short = "12";
+    assert(pure::read_hex4(short, 0) == -1, "read too short");
+    assert(pure::read_hex4(hex, 1) == -1, "read out of range");
+
+    assert(pure::is_scalar_code_point(0), "zero is scalar");
+    assert(pure::is_scalar_code_point(1114111), "max scalar");
+    assert(!pure::is_scalar_code_point(1114112), "above max");
+    assert(!pure::is_scalar_code_point(55296), "surrogate excluded");
+    assert(!pure::is_scalar_code_point(-1), "negative excluded");
+    let replaced = pure::append_code_point("x", 55296);
+    let replacement = format("{}", 65533 as Char);
+    assert(replaced == "x" + replacement, "invalid code point becomes U+FFFD");
+}
+
+test "escape unescape quote unquote" {
+    let raw = "a\"b\\c\nd\te\rf";
+    let escaped = pure::escape_text(raw);
+    assert(escaped == "a\\\"b\\\\c\\nd\\te\\rf", "escape special characters");
+    assert(ok_text(pure::unescape_text(escaped), "unescape round trip") == raw, "round trip");
+
+    let ctrl = format("{}", 1 as Char);
+    assert(pure::escape_text(ctrl) == "\\u0001", "escape control char as unicode");
+    let backspace = format("{}", 8 as Char);
+    let formfeed = format("{}", 12 as Char);
+    assert(pure::escape_text(backspace) == "\\b", "escape backspace");
+    assert(pure::escape_text(formfeed) == "\\f", "escape formfeed");
+
+    let unicode = "你好 tess";
+    assert(pure::escape_text(unicode) == unicode, "utf-8 passthrough");
+    assert(ok_text(pure::unescape_text(unicode), "unescape utf8") == unicode, "utf-8 round trip");
+
+    let hex_text = "\\u4F60\\u597D";
+    assert(ok_text(pure::unescape_text(hex_text), "unicode escape") == "你好", "unicode escape decode");
+    let pair_text = "\\uD83D\\uDE00";
+    let emoji = format("{}", 128512 as Char);
+    assert(ok_text(pure::unescape_text(pair_text), "surrogate pair") == emoji, "surrogate pair decode");
+    let slash = "\\/";
+    assert(ok_text(pure::unescape_text(slash), "escaped slash") == "/", "escaped slash decode");
+
+    let dangling = "abc\\";
+    let msg = expect_err_text(pure::unescape_text(dangling), "dangling escape");
+    assert(pure::is_invalid_argument(msg), "dangling escape invalid argument");
+    let bad_escape = "\\q";
+    let msg2 = expect_err_text(pure::unescape_text(bad_escape), "bad escape");
+    assert(pure::is_invalid_argument(msg2), "bad escape invalid argument");
+    let lone_high = "\\uD800";
+    let msg3 = expect_err_text(pure::unescape_text(lone_high), "lone high surrogate");
+    assert(pure::is_invalid_argument(msg3), "lone high surrogate invalid argument");
+    let lone_low = "\\uDC00";
+    let msg4 = expect_err_text(pure::unescape_text(lone_low), "lone low surrogate");
+    assert(pure::is_invalid_argument(msg4), "lone low surrogate invalid argument");
+    let bad_hex = "\\u12G4";
+    let msg5 = expect_err_text(pure::unescape_text(bad_hex), "bad hex escape");
+    assert(pure::is_invalid_argument(msg5), "bad hex escape invalid argument");
+    let raw_ctrl = "a" + format("{}", 1 as Char) + "b";
+    let msg6 = expect_err_text(pure::unescape_text(raw_ctrl), "raw control char");
+    assert(pure::is_invalid_argument(msg6), "raw control char invalid argument");
+
+    assert(pure::quote_text(raw) == "\"a\\\"b\\\\c\\nd\\te\\rf\"", "quote adds quotes and escapes");
+    assert(ok_text(pure::unquote_text(pure::quote_text(unicode)), "unquote round trip") == unicode, "unquote round trip");
+    let not_quoted = "abc";
+    let msg7 = expect_err_text(pure::unquote_text(not_quoted), "unquote unquoted");
+    assert(pure::is_invalid_argument(msg7), "unquote requires quotes");
+    let one_quote = "\"";
+    let msg8 = expect_err_text(pure::unquote_text(one_quote), "unquote single quote");
+    assert(pure::is_invalid_argument(msg8), "unquote too short");
+}
+
+test "parse and compact serialize" {
+    let text = "{\"a\":1,\"b\":[true,false,null,\"x\"],\"c\":{\"d\":-2.5e3}}";
+    let compact = parse_compact(text, "round trip");
+    assert(compact == text, "compact round trip");
+    assert(parse_type(text, "type") == "object", "root object type");
+    assert(parse_type("[1,2]", "array type") == "array", "array type");
+    assert(parse_type("\"s\"", "string type") == "string", "string type");
+    assert(parse_type("42", "number type") == "number", "number type");
+    assert(parse_type("true", "bool type") == "boolean", "boolean type");
+    assert(parse_type(" null ", "null type") == "null", "null type");
+
+    let numbers = "[1e2,-0,1.0,0,123,1.5E-3]";
+    assert(parse_compact(numbers, "numbers preserved") == numbers, "number source text preserved");
+
+    let spaced = "  { \"a\" : 1 , \"b\" : [ 1 , 2 ] }  ";
+    assert(parse_compact(spaced, "whitespace") == "{\"a\":1,\"b\":[1,2]}", "whitespace stripped");
+
+    let escaped = "{\"s\":\"a\\nb\\u4F60\",\"q\":\"\\\"\\\\\\/\"}";
+    let normalized = parse_compact(escaped, "string escapes");
+    assert(normalized == "{\"s\":\"a\\nb你\",\"q\":\"\\\"\\\\/\"}", "string decoded and minimally re-encoded");
+
+    let ordered = "{\"b\":1,\"a\":2,\"b\":3}";
+    assert(parse_compact(ordered, "duplicate keys") == ordered, "object order and duplicates preserved");
+    let emoji = format("{}", 128512 as Char);
+    assert(parse_compact("\"\\uD83D\\uDE00\"", "emoji") == "\"" + emoji + "\"", "surrogate pair parses to utf-8");
+}
+
+test "parse syntax errors" {
+    let empty = parse_err("   ", "empty input");
+    assert(pure::is_syntax_error(empty), "empty input kind");
+    assert(empty.contains("empty input at line 1 column 4 (byte 3)"), "empty input position");
+
+    let trailing = parse_err("1 2", "trailing characters");
+    assert(trailing.contains("trailing characters at line 1 column 3 (byte 2)"), "trailing location");
+
+    let cases: [String] = ["{]", "{\"a\":}", "{\"a\":1,}", "[1,]", "[1 2]", "{\"a\" 1}", "tru", "falsex", "nul", "01", "-01", "1.", "1e", "1e+", "-", "\"abc", "\"a\\q\"", "\"\\u12G4\"", "\"\\uD800\"", "[", "{", "{\"a\"", "1.", "[1", "{\"a\":1"];
+    var index = 0;
+    while (index < cases.len()) {
+        let message = parse_err(cases[index], format("invalid case {}", cases[index]));
+        assert(pure::is_syntax_error(message), format("case {} is syntax error: {}", cases[index], message));
+        assert(message.contains("line "), format("case {} has line info", cases[index]));
+        assert(message.contains("(byte "), format("case {} has byte info", cases[index]));
+        index += 1;
+    }
+
+    let raw_ctrl = "\"a" + format("{}", 1 as Char) + "b\"";
+    let ctrl = parse_err(raw_ctrl, "raw control character");
+    assert(pure::is_syntax_error(ctrl), "control character is syntax error");
+    assert(ctrl.contains("invalid control character"), "control character detail");
+
+    let multiline = "{\n  \"a\": 1,\n  \"b\": ]\n}";
+    let multi_err = parse_err(multiline, "multiline");
+    assert(multi_err.contains("at line 3 column 8"), "multiline error line/column");
+}
+
+test "depth limit" {
+    let limit: Int = pure::MAX_DEPTH;
+    assert(limit == 128, "max depth constant");
+    let ok_nested = nested_arrays(limit, "0");
+    let parsed = parse_compact(ok_nested, "depth at limit");
+    assert(parsed == ok_nested, "depth equal to limit allowed");
+
+    let too_deep = nested_arrays(limit + 1, "0");
+    let message = parse_err(too_deep, "depth exceeded");
+    assert(pure::is_depth_exceeded(message), "depth error kind");
+    assert(message.contains("nesting deeper than 128"), "depth error detail");
+    assert(message.contains("(byte "), "depth error has offset");
+
+    let ok_obj = "{\"a\":1}";
+    let parsed_obj = parse_compact(ok_obj, "object smoke");
+    assert(parsed_obj == ok_obj, "object still parses");
+}
+
+test "pretty output" {
+    let text = "{\"a\":1,\"b\":[true,null],\"c\":{},\"d\":[]}";
+    let expected = "{\n  \"a\": 1,\n  \"b\": [\n    true,\n    null\n  ],\n  \"c\": {},\n  \"d\": []\n}";
+    let value = parse_value_or_panic(text, "pretty parse");
+    let result = serializer::to_pretty(value, 2);
+    assert(ok_text(result, "pretty") == expected, "pretty indent 2");
+
+    let zero = serializer::to_pretty(value, 0);
+    let zero_text = ok_text(zero, "pretty indent 0");
+    assert(zero_text.starts_with("{\n\"a\": 1,\n\"b\": [\n"), "indent 0 has newlines without spaces");
+    assert(zero_text.ends_with("\n}"), "indent 0 ends with closing brace");
+
+    let max_indent: Int = pure::MAX_INDENT;
+    assert(max_indent == 8, "max indent constant");
+    let bad = serializer::to_pretty(value, 9);
+    let msg = expect_err_text(bad, "indent too large");
+    assert(pure::is_invalid_argument(msg), "indent too large invalid argument");
+    let negative = serializer::to_pretty(value, -1);
+    let msg2 = expect_err_text(negative, "indent negative");
+    assert(pure::is_invalid_argument(msg2), "indent negative invalid argument");
+}
+
+test "canonical output" {
+    let value = parse_value_or_panic("{\"b\":2,\"a\":{\"z\":1,\"y\":[{\"b\":1,\"a\":2}]}}", "canonical parse");
+    assert(serializer::to_canonical(value) == "{\"a\":{\"y\":[{\"a\":2,\"b\":1}],\"z\":1},\"b\":2}", "canonical recursive sort");
+
+    let dup = parse_value_or_panic("{\"b\":1,\"a\":2,\"b\":3}", "canonical dup parse");
+    assert(serializer::to_canonical(dup) == "{\"a\":2,\"b\":1,\"b\":3}", "canonical stable duplicate order");
+
+    let compact = parse_compact("{\"b\":[],\"a\":{}}", "compact");
+    assert(compact == "{\"b\":[],\"a\":{}}", "compact keeps source order");
+}

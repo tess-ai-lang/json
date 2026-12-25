@@ -1,0 +1,319 @@
+// Tess.Json JSON 支持插件示例（独立 L2 插件宿主，单入口 + 子命令）
+// 运行（在 examples 目录下，需先生成 libs/tess.json.0.1.0.tlb）：
+//   tessc run src/main.tess -- info
+//   tessc run src/main.tess -- validate <json>
+//   tessc run src/main.tess -- minify <json>
+//   tessc run src/main.tess -- pretty <json> [indent]
+//   tessc run src/main.tess -- canonical <json>
+//   tessc run src/main.tess -- get <json> <pointer>
+//   tessc run src/main.tess -- get-int <json> <pointer>
+//   tessc run src/main.tess -- get-string <json> <pointer>
+//   tessc run src/main.tess -- get-bool <json> <pointer>
+//   tessc run src/main.tess -- keys <json> <pointer>
+//   tessc run src/main.tess -- set <json> <pointer> <value>
+//   tessc run src/main.tess -- remove <json> <pointer>
+//   tessc run src/main.tess -- escape <text>
+//   tessc run src/main.tess -- unescape <text>
+//   tessc run src/main.tess -- demo
+
+import std::cli;
+import plugin::tess_json;
+
+fn print_usage() -> Unit {
+    eprintln("usage: tess_json_examples <command> [args]");
+    eprintln("  info                            Print package metadata and limits");
+    eprintln("  validate <json>                 Validate a JSON document");
+    eprintln("  minify <json>                   Compact output");
+    eprintln("  pretty <json> [indent]          Pretty output (indent 0..8, default 2)");
+    eprintln("  canonical <json>                Canonical output (sorted object keys)");
+    eprintln("  get <json> <pointer>            Print compact value at JSON pointer");
+    eprintln("  get-int <json> <pointer>        Print integer value at JSON pointer");
+    eprintln("  get-string <json> <pointer>     Print string value at JSON pointer");
+    eprintln("  get-bool <json> <pointer>       Print boolean value at JSON pointer");
+    eprintln("  keys <json> <pointer>           Print JSON array of object keys");
+    eprintln("  set <json> <pointer> <value>    Set value at JSON pointer (value is JSON)");
+    eprintln("  remove <json> <pointer>         Remove value at JSON pointer");
+    eprintln("  escape <text>                   Escape text as JSON string content");
+    eprintln("  unescape <text>                 Unescape JSON string content");
+    eprintln("  demo                            Run all self-checks");
+    return;
+}
+
+fn parse_int_or(text: String, fallback: Int) -> Int {
+    match (text.parse_int()) {
+        case some(value) => {
+            return value;
+        }
+        case none => {
+            return fallback;
+        }
+    }
+    return fallback;
+}
+
+fn require_args(args: [String], count: Int, usage: String) -> Result<Unit, Error> {
+    if (args.len() < count) {
+        return err(Error::new(format("usage: {}", usage)));
+    }
+    return ok(());
+}
+
+fn cmd_info() -> Result<Unit, Error> {
+    let name = tess_json::package_name()?;
+    let version = tess_json::package_version()?;
+    let platform = tess_json::package_platform()?;
+    let depth = tess_json::max_depth()?;
+    let indent = tess_json::max_indent()?;
+    print(format("package   : {} {}\n", name, version));
+    print(format("platform  : {}\n", platform));
+    print(format("max depth : {}\n", depth));
+    print(format("max indent: {}\n", indent));
+    return ok(());
+}
+
+fn cmd_validate(args: [String]) -> Result<Unit, Error> {
+    require_args(args, 3, "validate <json>")?;
+    let input = args[2];
+    match (tess_json::json_validate(&input)) {
+        case ok(valid) => {
+            print(format("valid: {}\n", valid));
+        }
+        case err(e) => {
+            print(format("invalid: {}\n", e.message));
+        }
+    }
+    return ok(());
+}
+
+fn cmd_minify(args: [String]) -> Result<Unit, Error> {
+    require_args(args, 3, "minify <json>")?;
+    let input = args[2];
+    let output = tess_json::json_minify(&input)?;
+    print(format("{}\n", output));
+    return ok(());
+}
+
+fn cmd_pretty(args: [String]) -> Result<Unit, Error> {
+    require_args(args, 3, "pretty <json> [indent]")?;
+    let input = args[2];
+    var indent = 2;
+    if (args.len() >= 4) {
+        indent = parse_int_or(args[3], 2);
+    }
+    let output = tess_json::json_pretty(&input, indent)?;
+    print(format("{}\n", output));
+    return ok(());
+}
+
+fn cmd_canonical(args: [String]) -> Result<Unit, Error> {
+    require_args(args, 3, "canonical <json>")?;
+    let input = args[2];
+    let output = tess_json::json_canonical(&input)?;
+    print(format("{}\n", output));
+    return ok(());
+}
+
+fn cmd_get(args: [String]) -> Result<Unit, Error> {
+    require_args(args, 4, "get <json> <pointer>")?;
+    let input = args[2];
+    let pointer = args[3];
+    let output = tess_json::json_pointer_get(&input, &pointer)?;
+    print(format("{}\n", output));
+    return ok(());
+}
+
+fn cmd_get_int(args: [String]) -> Result<Unit, Error> {
+    require_args(args, 4, "get-int <json> <pointer>")?;
+    let input = args[2];
+    let pointer = args[3];
+    let output = tess_json::json_pointer_get_int(&input, &pointer)?;
+    print(format("{}\n", output));
+    return ok(());
+}
+
+fn cmd_get_string(args: [String]) -> Result<Unit, Error> {
+    require_args(args, 4, "get-string <json> <pointer>")?;
+    let input = args[2];
+    let pointer = args[3];
+    let output = tess_json::json_pointer_get_string(&input, &pointer)?;
+    print(format("{}\n", output));
+    return ok(());
+}
+
+fn cmd_get_bool(args: [String]) -> Result<Unit, Error> {
+    require_args(args, 4, "get-bool <json> <pointer>")?;
+    let input = args[2];
+    let pointer = args[3];
+    let output = tess_json::json_pointer_get_bool(&input, &pointer)?;
+    print(format("{}\n", output));
+    return ok(());
+}
+
+fn cmd_keys(args: [String]) -> Result<Unit, Error> {
+    require_args(args, 4, "keys <json> <pointer>")?;
+    let input = args[2];
+    let pointer = args[3];
+    let output = tess_json::json_pointer_object_keys(&input, &pointer)?;
+    print(format("{}\n", output));
+    return ok(());
+}
+
+fn cmd_set(args: [String]) -> Result<Unit, Error> {
+    require_args(args, 5, "set <json> <pointer> <value>")?;
+    let input = args[2];
+    let pointer = args[3];
+    let value = args[4];
+    let output = tess_json::json_pointer_set(&input, &pointer, &value)?;
+    print(format("{}\n", output));
+    return ok(());
+}
+
+fn cmd_remove(args: [String]) -> Result<Unit, Error> {
+    require_args(args, 4, "remove <json> <pointer>")?;
+    let input = args[2];
+    let pointer = args[3];
+    let output = tess_json::json_pointer_remove(&input, &pointer)?;
+    print(format("{}\n", output));
+    return ok(());
+}
+
+fn cmd_escape(args: [String]) -> Result<Unit, Error> {
+    require_args(args, 3, "escape <text>")?;
+    let input = args[2];
+    let output = tess_json::json_escape(&input)?;
+    print(format("{}\n", output));
+    return ok(());
+}
+
+fn cmd_unescape(args: [String]) -> Result<Unit, Error> {
+    require_args(args, 3, "unescape <text>")?;
+    let input = args[2];
+    let output = tess_json::json_unescape(&input)?;
+    print(format("{}\n", output));
+    return ok(());
+}
+
+fn cmd_demo() -> Result<Unit, Error> {
+    cmd_info()?;
+    let doc = "{\"name\":\"tess\",\"count\":42,\"tags\":[\"a\",\"b\"]}";
+    let spaced = "{\"b\": 1, \"a\": [true, null]}";
+    let root = "";
+    let p_name = "/name";
+    let p_count = "/count";
+    let p_tag = "/tags/1";
+    let p_append = "/tags/-";
+    let set_value = "43";
+    let appended_value = "\"c\"";
+
+    let valid = tess_json::json_validate(&doc)?;
+    assert(valid, "demo validate");
+    print(format("validate: {}\n", valid));
+
+    let minified = tess_json::json_minify(&spaced)?;
+    assert(minified == "{\"b\":1,\"a\":[true,null]}", "demo minify");
+    print(format("minify: {}\n", minified));
+
+    let pretty = tess_json::json_pretty(&spaced, 2)?;
+    print("pretty:\n");
+    print(format("{}\n", pretty));
+
+    let canonical = tess_json::json_canonical(&spaced)?;
+    assert(canonical == "{\"a\":[true,null],\"b\":1}", "demo canonical");
+    print(format("canonical: {}\n", canonical));
+
+    let raw_name = tess_json::json_pointer_get(&doc, &p_name)?;
+    print(format("get /name: {}\n", raw_name));
+    let name_text = tess_json::json_pointer_get_string(&doc, &p_name)?;
+    assert(name_text == "tess", "demo get_string");
+    print(format("get_string /name: {}\n", name_text));
+    let count_value = tess_json::json_pointer_get_int(&doc, &p_count)?;
+    assert(count_value == 42, "demo get_int");
+    print(format("get_int /count: {}\n", count_value));
+    let tag_text = tess_json::json_pointer_get_string(&doc, &p_tag)?;
+    assert(tag_text == "b", "demo nested get_string");
+    print(format("get_string /tags/1: {}\n", tag_text));
+
+    let keys = tess_json::json_pointer_object_keys(&doc, &root)?;
+    assert(keys == "[\"name\",\"count\",\"tags\"]", "demo keys");
+    print(format("keys: {}\n", keys));
+
+    let updated = tess_json::json_pointer_set(&doc, &p_count, &set_value)?;
+    assert(updated.contains("\"count\":43"), "demo set");
+    print(format("set /count 43: {}\n", updated));
+
+    let appended = tess_json::json_pointer_set(&doc, &p_append, &appended_value)?;
+    assert(appended.contains("\"tags\":[\"a\",\"b\",\"c\"]"), "demo append");
+    print(format("append /tags/- c: {}\n", appended));
+
+    let removed = tess_json::json_pointer_remove(&doc, &p_count)?;
+    assert(!removed.contains("count"), "demo remove");
+    print(format("remove /count: {}\n", removed));
+
+    let raw_esc = "line\nquote \"";
+    let escaped = tess_json::json_escape(&raw_esc)?;
+    assert(escaped == "line\\nquote \\\"", "demo escape");
+    print(format("escape: {}\n", escaped));
+    let unescaped = tess_json::json_unescape(&escaped)?;
+    assert(unescaped == raw_esc, "demo unescape");
+    print(format("unescape matches: {}\n", unescaped == raw_esc));
+
+    print("json: ok\n");
+    print("demo: ok\n");
+    return ok(());
+}
+
+fn main() -> Result<Unit, Error> {
+    let args = cli::args();
+    if (args.len() < 2) {
+        print_usage();
+        return err(Error::new("missing command"));
+    }
+    let command = args[1];
+    if (command == "info") {
+        return cmd_info();
+    }
+    if (command == "validate") {
+        return cmd_validate(args);
+    }
+    if (command == "minify") {
+        return cmd_minify(args);
+    }
+    if (command == "pretty") {
+        return cmd_pretty(args);
+    }
+    if (command == "canonical") {
+        return cmd_canonical(args);
+    }
+    if (command == "get") {
+        return cmd_get(args);
+    }
+    if (command == "get-int") {
+        return cmd_get_int(args);
+    }
+    if (command == "get-string") {
+        return cmd_get_string(args);
+    }
+    if (command == "get-bool") {
+        return cmd_get_bool(args);
+    }
+    if (command == "keys") {
+        return cmd_keys(args);
+    }
+    if (command == "set") {
+        return cmd_set(args);
+    }
+    if (command == "remove") {
+        return cmd_remove(args);
+    }
+    if (command == "escape") {
+        return cmd_escape(args);
+    }
+    if (command == "unescape") {
+        return cmd_unescape(args);
+    }
+    if (command == "demo") {
+        return cmd_demo();
+    }
+    print_usage();
+    return err(Error::new(format("unknown command: {}", command)));
+}
