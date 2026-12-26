@@ -1,6 +1,6 @@
 [package]
 name = "tess_json"
-version = "0.1.0"
+version = "0.1.1"
 
 [lib]
 kind = "cdylib"
@@ -49,4 +49,4 @@ json_unquote = { symbol = "tess_json_json_unquote" }
 plugin-mode = "static"
 
 [plugins.tess_json]
-tlb = "dist/tess.json.0.1.0.tlb"
+tlb = "dist/tess.json.0.1.1.tlb"

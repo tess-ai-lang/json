@@ -23,31 +23,50 @@ fn pointer_label(pointer: String) -> String {
 }
 
 fn decode_token(raw: String) -> Result<String, Error> {
-    var out = "";
     let length = raw.len();
-    var index = 0;
+    var scan = 0;
+    var has_escape = false;
+    while (scan < length) {
+        if (string::byte_at(raw, scan) == 126) {
+            has_escape = true;
+            break;
+        }
+        scan += 1;
+    }
+    if (!has_escape) {
+        return ok(raw);
+    }
+    var parts: [String] = [];
+    var segment = 0;
+    var index = scan;
     while (index < length) {
         let byte = string::byte_at(raw, index);
         if (byte == 126) {
             if (index + 1 >= length) {
                 return err(Error::new(pure::invalid_argument_message("dangling '~' in JSON pointer token")));
             }
+            if (index > segment) {
+                parts.push(string::byte_slice(raw, segment, index));
+            }
             let escape_byte = string::byte_at(raw, index + 1);
             if (escape_byte == 48) {
-                out = out + "~";
+                parts.push("~");
                 index += 2;
             } else if (escape_byte == 49) {
-                out = out + "/";
+                parts.push("/");
                 index += 2;
             } else {
                 return err(Error::new(pure::invalid_argument_message(format("invalid '~' escape in JSON pointer token '{}'", raw))));
             }
+            segment = index;
         } else {
-            out = out + string::byte_slice(raw, index, index + 1);
             index += 1;
         }
     }
-    return ok(out);
+    if (segment < length) {
+        parts.push(string::byte_slice(raw, segment, length));
+    }
+    return ok(pure::join_parts(parts));
 }
 
 /// 解析 RFC 6901 JSON Pointer：空串表示根；否则以 `/` 起始，`~1` 表示 `/`，`~0` 表示 `~`。
@@ -62,17 +81,15 @@ pub fn parse_pointer(pointer: String) -> Result<[String], Error> {
     var tokens: [String] = [];
     let length = pointer.len();
     var index = 1;
-    var raw = "";
+    var start = 1;
     while (index <= length) {
         if (index == length || string::byte_at(pointer, index) == 47) {
+            let raw = string::byte_slice(pointer, start, index);
             let token = decode_token(raw)?;
             tokens.push(token);
-            raw = "";
-            index += 1;
-        } else {
-            raw = raw + string::byte_slice(pointer, index, index + 1);
-            index += 1;
+            start = index + 1;
         }
+        index += 1;
     }
     return ok(tokens);
 }
@@ -532,16 +549,18 @@ pub fn pointer_object_keys(text: String, pointer: String) -> Result<String, Erro
     let kind = pure::value_type_name(found);
     match (found) {
         case JsonObject(members) => {
-            var out = "[";
+            var parts: [String] = [];
+            parts.push("[");
             var index = 0;
             while (index < members.len()) {
                 if (index > 0) {
-                    out = out + ",";
+                    parts.push(",");
                 }
-                out = out + pure::quote_text(members[index].key);
+                pure::append_quoted(&var parts, members[index].key);
                 index += 1;
             }
-            return ok(out + "]");
+            parts.push("]");
+            return ok(pure::join_parts(parts));
         }
         default => {
             return err(expected_error("object", pointer, kind));

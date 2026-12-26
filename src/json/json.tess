@@ -219,89 +219,206 @@ pub fn read_hex4(text: String, start: Int) -> Int {
     return value;
 }
 
-/// 将 Unicode 标量码点追加到字符串；非法码点替换为 U+FFFD。
-pub fn append_code_point(out: String, code: Int) -> String {
+/// 将 Unicode 标量码点转成单字符字符串；非法码点替换为 U+FFFD。
+pub fn code_point_text(code: Int) -> String {
     var cp = code;
     if (!is_scalar_code_point(cp)) {
         cp = 65533;
     }
-    return out + format("{}", cp as Char);
+    return format("{}", cp as Char);
+}
+
+/// 将 Unicode 标量码点追加到字符串；非法码点替换为 U+FFFD。
+pub fn append_code_point(out: String, code: Int) -> String {
+    return out + code_point_text(code);
+}
+
+// ---- 字符串累加辅助 ----
+
+/// 均衡合并字符串片段：相邻两两合并（层数 O(log k)），
+/// 总复制量 O(n log k)，避免逐段 `+` 的 O(n²) 平方级复制与中间串分配。
+pub fn join_parts(parts: [String]) -> String {
+    let count = parts.len();
+    if (count == 0) {
+        return "";
+    }
+    if (count == 1) {
+        return parts[0];
+    }
+    var current = parts;
+    while (current.len() > 1) {
+        var next: [String] = [];
+        var index = 0;
+        while (index < current.len()) {
+            if (index + 1 < current.len()) {
+                next.push(current[index] + current[index + 1]);
+            } else {
+                next.push(current[index]);
+            }
+            index += 2;
+        }
+        current = next;
+    }
+    return current[0];
+}
+
+/// 字节是否需要 JSON 转义（控制字符、`"`、`\`）。
+fn needs_escape(byte: Int) -> Bool {
+    if (byte < 32) {
+        return true;
+    }
+    if (byte == 34) {
+        return true;
+    }
+    if (byte == 92) {
+        return true;
+    }
+    return false;
+}
+
+/// 将单个需转义字节的转义片段追加到部件表（`\u00xx` 拆为多个部件，避免 `+`）。
+fn push_escape(parts: &var [String], byte: Int) -> Unit {
+    if (byte == 34) {
+        parts.push("\\\"");
+    } else if (byte == 92) {
+        parts.push("\\\\");
+    } else if (byte == 8) {
+        parts.push("\\b");
+    } else if (byte == 12) {
+        parts.push("\\f");
+    } else if (byte == 10) {
+        parts.push("\\n");
+    } else if (byte == 13) {
+        parts.push("\\r");
+    } else if (byte == 9) {
+        parts.push("\\t");
+    } else {
+        parts.push("\\u00");
+        parts.push(hex_digit(byte / 16));
+        parts.push(hex_digit(byte % 16));
+    }
+    return;
+}
+
+/// 将转义后的文本片段追加到部件表：无需转义时直接追加原文（零分配），
+/// 否则按段 `byte_slice` + 转义片段收集，避免逐字节拼接。
+pub fn append_escaped(parts: &var [String], text: String) -> Unit {
+    let length = text.len();
+    var scan = 0;
+    var found = false;
+    while (scan < length) {
+        if (needs_escape(string::byte_at(text, scan))) {
+            found = true;
+            break;
+        }
+        scan += 1;
+    }
+    if (!found) {
+        if (length > 0) {
+            parts.push(text);
+        }
+        return;
+    }
+    var segment = 0;
+    var index = scan;
+    while (index < length) {
+        let byte = string::byte_at(text, index);
+        if (needs_escape(byte)) {
+            if (index > segment) {
+                parts.push(string::byte_slice(text, segment, index));
+            }
+            push_escape(parts, byte);
+            segment = index + 1;
+        }
+        index += 1;
+    }
+    if (segment < length) {
+        parts.push(string::byte_slice(text, segment, length));
+    }
+    return;
+}
+
+/// 将加 JSON 双引号并转义后的字符串片段追加到部件表。
+pub fn append_quoted(parts: &var [String], text: String) -> Unit {
+    parts.push("\"");
+    append_escaped(parts, text);
+    parts.push("\"");
+    return;
 }
 
 // ---- 字符串转义工具 ----
 
 /// 转义字符串内容（不加两侧引号）：`"`、`\`、控制字符按 JSON 规则转义，其余 UTF-8 字节原样保留。
+/// 无需转义时原样返回输入（零分配）；需要转义时分段收集后均衡拼接。
 pub fn escape_text(text: String) -> String {
-    var out = "";
-    let length = text.len();
-    var index = 0;
-    while (index < length) {
-        let byte = string::byte_at(text, index);
-        if (byte == 34) {
-            out = out + "\\\"";
-        } else if (byte == 92) {
-            out = out + "\\\\";
-        } else if (byte == 8) {
-            out = out + "\\b";
-        } else if (byte == 12) {
-            out = out + "\\f";
-        } else if (byte == 10) {
-            out = out + "\\n";
-        } else if (byte == 13) {
-            out = out + "\\r";
-        } else if (byte == 9) {
-            out = out + "\\t";
-        } else if (byte < 32) {
-            out = out + "\\u00" + hex_digit(byte / 16) + hex_digit(byte % 16);
-        } else {
-            out = out + string::byte_slice(text, index, index + 1);
-        }
-        index += 1;
-    }
-    return out;
+    var parts: [String] = [];
+    append_escaped(&var parts, text);
+    return join_parts(parts);
 }
 
 /// 给文本加 JSON 双引号并转义。
 pub fn quote_text(text: String) -> String {
-    return "\"" + escape_text(text) + "\"";
+    var parts: [String] = [];
+    append_quoted(&var parts, text);
+    return join_parts(parts);
 }
 
 /// 反转义 JSON 字符串内容（不含两侧引号）：支持 `\" \\ \/ \b \f \n \r \t \uXXXX`（含代理对）。
 /// 非法转义、孤立代理或未转义控制字符返回 `invalid argument:` 错误。
 pub fn unescape_text(text: String) -> Result<String, Error> {
-    var out = "";
     let length = text.len();
-    var index = 0;
+    var scan = 0;
+    var has_escape = false;
+    while (scan < length) {
+        let byte = string::byte_at(text, scan);
+        if (byte == 92) {
+            has_escape = true;
+            break;
+        }
+        if (byte < 32) {
+            return err(Error::new(invalid_argument_message(format("unescaped control character at byte {}", scan))));
+        }
+        scan += 1;
+    }
+    if (!has_escape) {
+        return ok(text);
+    }
+    var parts: [String] = [];
+    var segment = 0;
+    var index = scan;
     while (index < length) {
         let byte = string::byte_at(text, index);
         if (byte == 92) {
+            if (index > segment) {
+                parts.push(string::byte_slice(text, segment, index));
+            }
             if (index + 1 >= length) {
                 return err(Error::new(invalid_argument_message(format("unterminated escape sequence at byte {}", index))));
             }
             let escape_byte = string::byte_at(text, index + 1);
             if (escape_byte == 34) {
-                out = out + "\"";
+                parts.push("\"");
                 index += 2;
             } else if (escape_byte == 92) {
-                out = out + "\\";
+                parts.push("\\");
                 index += 2;
             } else if (escape_byte == 47) {
-                out = out + "/";
+                parts.push("/");
                 index += 2;
             } else if (escape_byte == 98) {
-                out = append_code_point(out, 8);
+                parts.push(code_point_text(8));
                 index += 2;
             } else if (escape_byte == 102) {
-                out = append_code_point(out, 12);
+                parts.push(code_point_text(12));
                 index += 2;
             } else if (escape_byte == 110) {
-                out = append_code_point(out, 10);
+                parts.push(code_point_text(10));
                 index += 2;
             } else if (escape_byte == 114) {
-                out = append_code_point(out, 13);
+                parts.push(code_point_text(13));
                 index += 2;
             } else if (escape_byte == 116) {
-                out = append_code_point(out, 9);
+                parts.push(code_point_text(9));
                 index += 2;
             } else if (escape_byte == 117) {
                 let high = read_hex4(text, index + 2);
@@ -320,25 +437,28 @@ pub fn unescape_text(text: String) -> Result<String, Error> {
                         return err(Error::new(invalid_argument_message(format("invalid low surrogate at byte {}", index))));
                     }
                     let combined = 65536 + (high - 55296) * 1024 + (low - 56320);
-                    out = append_code_point(out, combined);
+                    parts.push(code_point_text(combined));
                     index += 12;
                 } else if (high >= 56320 && high <= 57343) {
                     return err(Error::new(invalid_argument_message(format("lone low surrogate at byte {}", index))));
                 } else {
-                    out = append_code_point(out, high);
+                    parts.push(code_point_text(high));
                     index += 6;
                 }
             } else {
                 return err(Error::new(invalid_argument_message(format("invalid escape sequence at byte {}", index))));
             }
+            segment = index;
         } else if (byte < 32) {
             return err(Error::new(invalid_argument_message(format("unescaped control character at byte {}", index))));
         } else {
-            out = out + string::byte_slice(text, index, index + 1);
             index += 1;
         }
     }
-    return ok(out);
+    if (segment < length) {
+        parts.push(string::byte_slice(text, segment, length));
+    }
+    return ok(join_parts(parts));
 }
 
 /// 去掉 JSON 字符串字面量两侧双引号并反转义（输入必须是完整引号包裹的字符串）。

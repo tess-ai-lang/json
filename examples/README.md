@@ -28,13 +28,13 @@ examples/
   build.ps1                 构建脚本：校验清单引用的 .tlb 后编译为独立可执行文件
   src/main.tess             单入口示例宿主（子命令切换）
   README.md                 本说明
-  libs/tess.json.0.1.0.tlb  插件专用库（按宿主平台构建；不纳入 Git，需先生成）
+  libs/tess.json.0.1.1.tlb  插件专用库（按宿主平台构建；不纳入 Git，需先生成）
   dist/                     构建产物目录（不纳入 Git）
 ```
 
 ## 准备 `.tlb`
 
-`tess.toml` 中 `[plugins.tess_json]` 引用 `libs/tess.json.0.1.0.tlb`（tessc 要求 `tlb` 路径相对清单目录且不得含 `..`）。
+`tess.toml` 中 `[plugins.tess_json]` 引用 `libs/tess.json.0.1.1.tlb`（tessc 要求 `tlb` 路径相对清单目录且不得含 `..`）。
 在仓库根目录执行打包脚本，将产物直接输出到 `examples/libs`：
 
 ```powershell
@@ -45,7 +45,7 @@ powershell -File build.ps1 -OutputDir examples/libs
 pwsh -File build.ps1 -Platform posix -OutputDir examples/libs
 ```
 
-> 也可以直接把仓库根目录 `dist/tess.json.0.1.0.tlb` 复制到 `examples/libs/`（须与宿主平台一致）。
+> 也可以直接把仓库根目录 `dist/tess.json.0.1.1.tlb` 复制到 `examples/libs/`（须与宿主平台一致）。
 
 ## 构建可执行文件
 
@@ -85,7 +85,7 @@ tessc run src/main.tess -- demo
 `demo` 预期输出（固定输出，除包元数据外与机器无关）：
 
 ```text
-package   : tess.json 0.1.0
+package   : tess.json 0.1.1
 platform  : win-x64
 max depth : 128
 max indent: 8

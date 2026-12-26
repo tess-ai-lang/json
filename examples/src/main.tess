@@ -1,5 +1,5 @@
 // Tess.Json JSON 支持插件示例（独立 L2 插件宿主，单入口 + 子命令）
-// 运行（在 examples 目录下，需先生成 libs/tess.json.0.1.0.tlb）：
+// 运行（在 examples 目录下，需先生成 libs/tess.json.0.1.1.tlb）：
 //   tessc run src/main.tess -- info
 //   tessc run src/main.tess -- validate <json>
 //   tessc run src/main.tess -- minify <json>

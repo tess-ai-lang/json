@@ -86,51 +86,67 @@ impl ParserState {
     }
 
     /// 解析一个 JSON 字符串（当前位置必须是 `"`）。
+    /// 未转义片段按段 `byte_slice` 收集：无转义的字符串一次切片返回，
+    /// 含转义时由部件表均衡拼接，避免逐字节 `+` 的平方级分配。
     pub fn parse_string(self: &var Self) -> Result<String, Error> {
         let start = self.pos;
         self.advance();
-        var out = "";
+        var parts: [String] = [];
+        var segment = self.pos;
+        var has_escape = false;
         while (true) {
             let byte = self.peek();
             if (byte < 0) {
                 return err(pure::syntax_error_at(self.text, start, "unterminated string"));
             }
             if (byte == 34) {
+                if (!has_escape) {
+                    let value = string::byte_slice(self.text, segment, self.pos);
+                    self.advance();
+                    return ok(value);
+                }
+                if (self.pos > segment) {
+                    parts.push(string::byte_slice(self.text, segment, self.pos));
+                }
                 self.advance();
-                return ok(out);
+                return ok(pure::join_parts(parts));
             }
             if (byte < 32) {
                 return err(self.syntax_error("invalid control character in string"));
             }
             if (byte == 92) {
+                if (self.pos > segment) {
+                    parts.push(string::byte_slice(self.text, segment, self.pos));
+                }
+                has_escape = true;
                 self.advance();
                 let escape_byte = self.peek();
                 if (escape_byte < 0) {
                     return err(pure::syntax_error_at(self.text, start, "unterminated string"));
                 }
                 if (escape_byte == 34) {
-                    out = out + "\"";
+                    parts.push("\"");
                     self.advance();
                 } else if (escape_byte == 92) {
-                    out = out + "\\";
+                    parts.push("\\");
                     self.advance();
                 } else if (escape_byte == 47) {
-                    out = out + "/";
+                    parts.push("/");
                     self.advance();
                 } else if (escape_byte == 98) {
-                    out = pure::append_code_point(out, 8);
+                    parts.push(pure::code_point_text(8));
                     self.advance();
                 } else if (escape_byte == 102) {
-                    out = pure::append_code_point(out, 12);
+                    parts.push(pure::code_point_text(12));
                     self.advance();
                 } else if (escape_byte == 110) {
-                    out = pure::append_code_point(out, 10);
+                    parts.push(pure::code_point_text(10));
                     self.advance();
                 } else if (escape_byte == 114) {
-                    out = pure::append_code_point(out, 13);
+                    parts.push(pure::code_point_text(13));
                     self.advance();
                 } else if (escape_byte == 116) {
-                    out = pure::append_code_point(out, 9);
+                    parts.push(pure::code_point_text(9));
                     self.advance();
                 } else if (escape_byte == 117) {
                     self.advance();
@@ -152,17 +168,17 @@ impl ParserState {
                             return err(self.syntax_error("invalid low surrogate"));
                         }
                         let combined = 65536 + (high - 55296) * 1024 + (low - 56320);
-                        out = pure::append_code_point(out, combined);
+                        parts.push(pure::code_point_text(combined));
                     } else if (high >= 56320 && high <= 57343) {
                         return err(self.syntax_error("lone low surrogate"));
                     } else {
-                        out = pure::append_code_point(out, high);
+                        parts.push(pure::code_point_text(high));
                     }
                 } else {
                     return err(self.syntax_error("invalid escape sequence"));
                 }
+                segment = self.pos;
             } else {
-                out = out + string::byte_slice(self.text, self.pos, self.pos + 1);
                 self.advance();
             }
         }

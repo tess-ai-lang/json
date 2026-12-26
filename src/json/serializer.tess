@@ -4,112 +4,147 @@
 // - 紧凑（compact/minify）：无多余空白，数字保留源文本，对象保持源顺序；
 // - 美化（pretty）：按 indent 宽度缩进（0..MAX_INDENT），空容器保持 `[]`/`{}`；
 // - 规范化（canonical）：递归按对象键字节序稳定排序后紧凑输出，便于比对与哈希。
+//
+// 三种输出均向同一 `[String]` 部件表追加片段，最后由 pure::join_parts 均衡合并，
+// 避免逐段 `+` 累加造成的 O(n²) 复制与中间串分配。
 
+import std::string;
 import "json.tess" as pure;
 
-fn repeat_space(count: Int) -> String {
-    var out = "";
-    var index = 0;
-    while (index < count) {
-        out = out + " ";
-        index += 1;
-    }
-    return out;
+// 美化缩进使用的空格池（8 × MAX_DEPTH = 1024），一次 byte_slice 取得所需缩进。
+fn space_pad() -> String {
+    return "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                ";
 }
 
-fn emit_compact(value: pure::JsonValue) -> String {
+fn repeat_space(count: Int) -> String {
+    if (count <= 0) {
+        return "";
+    }
+    let pad_text = space_pad();
+    let pad_length = pad_text.len();
+    if (count <= pad_length) {
+        return string::byte_slice(pad_text, 0, count);
+    }
+    var parts: [String] = [];
+    var remaining = count;
+    while (remaining > 0) {
+        if (remaining >= pad_length) {
+            parts.push(pad_text);
+            remaining -= pad_length;
+        } else {
+            parts.push(string::byte_slice(pad_text, 0, remaining));
+            remaining = 0;
+        }
+    }
+    return pure::join_parts(parts);
+}
+
+fn emit_compact_into(value: pure::JsonValue, parts: &var [String]) -> Unit {
     match (value) {
         case JsonNull => {
-            return "null";
+            parts.push("null");
         }
         case JsonBool(inner) => {
             if (inner) {
-                return "true";
+                parts.push("true");
+            } else {
+                parts.push("false");
             }
-            return "false";
         }
         case JsonNumber(raw) => {
-            return raw;
+            parts.push(raw);
         }
         case JsonString(text) => {
-            return pure::quote_text(text);
+            pure::append_quoted(parts, text);
         }
         case JsonArray(items) => {
-            var out = "[";
+            parts.push("[");
             var index = 0;
             while (index < items.len()) {
                 if (index > 0) {
-                    out = out + ",";
+                    parts.push(",");
                 }
-                out = out + emit_compact(items[index]);
+                emit_compact_into(items[index], parts);
                 index += 1;
             }
-            return out + "]";
+            parts.push("]");
         }
         case JsonObject(members) => {
-            var out = "{";
+            parts.push("{");
             var index = 0;
             while (index < members.len()) {
                 if (index > 0) {
-                    out = out + ",";
+                    parts.push(",");
                 }
-                out = out + pure::quote_text(members[index].key) + ":" + emit_compact(members[index].value);
+                pure::append_quoted(parts, members[index].key);
+                parts.push(":");
+                emit_compact_into(members[index].value, parts);
                 index += 1;
             }
-            return out + "}";
+            parts.push("}");
         }
     }
-    return "";
+    return;
 }
 
 /// 紧凑序列化。
 pub fn to_compact(value: pure::JsonValue) -> String {
-    return emit_compact(value);
+    var parts: [String] = [];
+    emit_compact_into(value, &var parts);
+    return pure::join_parts(parts);
 }
 
-fn emit_pretty(value: pure::JsonValue, indent: Int, depth: Int) -> String {
+fn emit_pretty_into(value: pure::JsonValue, indent: Int, depth: Int, parts: &var [String]) -> Unit {
     match (value) {
         case JsonArray(items) => {
             if (items.len() == 0) {
-                return "[]";
+                parts.push("[]");
+                return;
             }
             let pad = repeat_space(indent * (depth + 1));
             let close = repeat_space(indent * depth);
-            var out = "[\n";
+            parts.push("[\n");
             var index = 0;
             while (index < items.len()) {
-                out = out + pad + emit_pretty(items[index], indent, depth + 1);
+                parts.push(pad);
+                emit_pretty_into(items[index], indent, depth + 1, parts);
                 if (index + 1 < items.len()) {
-                    out = out + ",";
+                    parts.push(",");
                 }
-                out = out + "\n";
+                parts.push("\n");
                 index += 1;
             }
-            return out + close + "]";
+            parts.push(close);
+            parts.push("]");
         }
         case JsonObject(members) => {
             if (members.len() == 0) {
-                return "{}";
+                parts.push("{}");
+                return;
             }
             let pad = repeat_space(indent * (depth + 1));
             let close = repeat_space(indent * depth);
-            var out = "{\n";
+            parts.push("{\n");
             var index = 0;
             while (index < members.len()) {
-                out = out + pad + pure::quote_text(members[index].key) + ": " + emit_pretty(members[index].value, indent, depth + 1);
+                parts.push(pad);
+                pure::append_quoted(parts, members[index].key);
+                parts.push(": ");
+                emit_pretty_into(members[index].value, indent, depth + 1, parts);
                 if (index + 1 < members.len()) {
-                    out = out + ",";
+                    parts.push(",");
                 }
-                out = out + "\n";
+                parts.push("\n");
                 index += 1;
             }
-            return out + close + "}";
+            parts.push(close);
+            parts.push("}");
         }
         default => {
-            return emit_compact(value);
+            emit_compact_into(value, parts);
         }
     }
-    return "";
+    return;
 }
 
 /// 美化序列化（indent 为每层空格数，允许 0..MAX_INDENT）。
@@ -118,7 +153,9 @@ pub fn to_pretty(value: pure::JsonValue, indent: Int) -> Result<String, Error> {
     if (indent < 0 || indent > max_indent) {
         return err(Error::new(pure::invalid_argument_message(format("indent must be between 0 and {}", max_indent))));
     }
-    return ok(emit_pretty(value, indent, 0));
+    var parts: [String] = [];
+    emit_pretty_into(value, indent, 0, &var parts);
+    return ok(pure::join_parts(parts));
 }
 
 fn compare_text(left: String, right: String) -> Int {
@@ -157,41 +194,45 @@ fn sort_members(members: [pure::JsonMember]) -> [pure::JsonMember] {
     return out;
 }
 
-fn emit_canonical(value: pure::JsonValue) -> String {
+fn emit_canonical_into(value: pure::JsonValue, parts: &var [String]) -> Unit {
     match (value) {
         case JsonArray(items) => {
-            var out = "[";
+            parts.push("[");
             var index = 0;
             while (index < items.len()) {
                 if (index > 0) {
-                    out = out + ",";
+                    parts.push(",");
                 }
-                out = out + emit_canonical(items[index]);
+                emit_canonical_into(items[index], parts);
                 index += 1;
             }
-            return out + "]";
+            parts.push("]");
         }
         case JsonObject(members) => {
             let sorted = sort_members(members);
-            var out = "{";
+            parts.push("{");
             var index = 0;
             while (index < sorted.len()) {
                 if (index > 0) {
-                    out = out + ",";
+                    parts.push(",");
                 }
-                out = out + pure::quote_text(sorted[index].key) + ":" + emit_canonical(sorted[index].value);
+                pure::append_quoted(parts, sorted[index].key);
+                parts.push(":");
+                emit_canonical_into(sorted[index].value, parts);
                 index += 1;
             }
-            return out + "}";
+            parts.push("}");
         }
         default => {
-            return emit_compact(value);
+            emit_compact_into(value, parts);
         }
     }
-    return "";
+    return;
 }
 
 /// 规范化序列化：对象键递归按字节序稳定排序，紧凑输出（重复键保持相对顺序）。
 pub fn to_canonical(value: pure::JsonValue) -> String {
-    return emit_canonical(value);
+    var parts: [String] = [];
+    emit_canonical_into(value, &var parts);
+    return pure::join_parts(parts);
 }

@@ -31,7 +31,7 @@
 ## 目录结构
 
 ```text
-VERSION                       版本号（0.1.0）
+VERSION                       版本号（0.1.1）
 tess.toml                     仓库根 L2 插件清单（[package]/[lib]/[lib.exports]/[build]/[plugins.tess_json]）
 build.ps1                     打包脚本：win 直接构建 / posix 暂存替换平台字面量后构建（逐步打印命令）
 src/json/
@@ -41,17 +41,17 @@ src/json/
   serializer.tess             序列化（紧凑 / 美化 / 规范化稳定键排序）
   access.tess                 封装 API（校验、类型、格式化、JSON Pointer 解析/查询/设置/删除、转义）
 dist/
-  tess.json.0.1.0.tlb         插件专用库（不纳入 Git）
+  tess.json.0.1.1.tlb         插件专用库（不纳入 Git）
 tests/
   json_logic_test.tess        纯逻辑层单元测试（tessc test，直接导入源码）
   json_backend_test.tess      封装层实测（tessc test，导入 access.tess，覆盖全部公开 API 与错误类别）
   json_plugin_smoke.tess      插件导出层冒烟校验程序（tessc run，覆盖全部 35 个导出）
 examples/
-  tess.toml                   独立示例项目清单（[plugins.tess_json] 引用 libs/tess.json.0.1.0.tlb）
+  tess.toml                   独立示例项目清单（[plugins.tess_json] 引用 libs/tess.json.0.1.1.tlb）
   build.ps1                   示例构建脚本
   src/main.tess               单入口示例宿主（info/validate/minify/pretty/canonical/get/get-int/get-string/get-bool/keys/set/remove/escape/unescape/demo）
   README.md                   示例运行说明
-  libs/tess.json.0.1.0.tlb    插件专用库副本（build.ps1 -OutputDir examples/libs 产出，不纳入 Git）
+  libs/tess.json.0.1.1.tlb    插件专用库副本（build.ps1 -OutputDir examples/libs 产出，不纳入 Git）
 ```
 
 ## 构建 `.tlb`
@@ -91,7 +91,7 @@ version = "0.1.0"
 plugin-mode = "static"
 
 [plugins.tess_json]
-tlb = "libs/tess.json.0.1.0.tlb"   # 相对清单目录，不得含 ..
+tlb = "libs/tess.json.0.1.1.tlb"   # 相对清单目录，不得含 ..
 ```
 
 宿主源码：
@@ -142,7 +142,7 @@ examples\dist\tess_json_examples.exe demo
 `demo` 预期输出（节选）：
 
 ```text
-package   : tess.json 0.1.0
+package   : tess.json 0.1.1
 platform  : win-x64
 max depth : 128
 max indent: 8
@@ -239,5 +239,5 @@ Pointer 约定：空串 `""` 表示整份文档；否则以 `/` 起始，`~1` �
 - **错误消息**：统一 `{kind}: {detail}` 前缀；语法错误细化为 `syntax error: <reason> at line L column C (byte N)`，深度错误为 `depth exceeded: nesting deeper than 128 at line L column C (byte N)`。
 - **数字**：保留源 token 文本，不做浮点归一化；`-0`、`1e2`、`1.0` 经紧凑/美化/规范化输出后保持不变。
 - **对象与数组**：对象保持成员顺序与重复键；数组按源顺序；空容器输出 `[]`/`{}`。
-- **验证程度**：纯逻辑、封装层与插件导出层已在 Windows 11 x64（`tessc 0.6.15`）完成构建、单测、冒烟与示例端到端验证；`-Platform posix` 在本机完成编译校验（构建产物仅平台字面量不同，无平台相关源码分支），尚未在 Linux 宿主实机运行。
-- **内存边界**：AST 为普通值语义枚举/数组，不依赖 `std::json` 节点；长循环高频解析请遵循 Tess 数组/字符串回收边界（避免长期持有大量解析结果）。
+- **验证程度**：纯逻辑、封装层与插件导出层已在 Windows 11 x64（`tessc 0.6.16`）完成构建、单测、冒烟与示例端到端验证；`-Platform posix` 在本机完成编译校验（构建产物仅平台字面量不同，无平台相关源码分支），尚未在 Linux 宿主实机运行。
+- **内存边界**：AST 为普通值语义枚举/数组，不依赖 `std::json` 节点；字符串构造不再逐字符/逐段 `+` 累加——转义/反转义、JSON 字符串解析、三种序列化输出与 JSON Pointer 解码均改为「分段 `byte_slice` + `[String]` 部件收集 + 均衡拼接（`join_parts`）」，无转义路径直接原样返回（零分配），有转义路径复制量为 O(n log k)，避免与字符串长度平方相关的分配放大。宿主与构建工具链建议使用 `tessc >= 0.6.16`（该版本修复了 String 的 `+`/`format` 中间结果不回收问题）；长循环高频解析仍建议避免长期持有大量解析结果。

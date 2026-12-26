@@ -379,3 +379,76 @@ test "escape helpers" {
     let bad_unquote = expect_err_text(access::unquote("plain"), "bad unquote");
     assert(pure::is_invalid_argument(bad_unquote), "unquote invalid argument");
 }
+
+fn repeat_unit(unit: String, count: Int) -> String {
+    var parts: [String] = [];
+    var index = 0;
+    while (index < count) {
+        parts.push(unit);
+        index += 1;
+    }
+    return pure::join_parts(parts);
+}
+
+fn build_large_object(count: Int) -> String {
+    var parts: [String] = [];
+    parts.push("{");
+    var index = 0;
+    while (index < count) {
+        if (index > 0) {
+            parts.push(",");
+        }
+        parts.push("\"k");
+        parts.push(index.to_string());
+        parts.push("\":");
+        parts.push(index.to_string());
+        index += 1;
+    }
+    parts.push("}");
+    return pure::join_parts(parts);
+}
+
+test "large document formatting" {
+    let count = 120;
+    let doc = build_large_object(count);
+    assert(access::is_valid(doc), "large document valid");
+    assert(expect_text(access::minify(doc), "minify large") == doc, "large compact round trip");
+    let canon = expect_text(access::canonical(doc), "canonical large");
+    assert(canon.starts_with("{\"k0\":0,\"k1\":1,\"k10\":10,\"k100\":100,"), "large canonical byte order");
+    assert(expect_int(access::pointer_object_len(canon, ""), "canonical large len") == count, "canonical keeps members");
+    assert(expect_bool(access::pointer_object_has(canon, "", "k119"), "canonical large has") == true, "canonical has last key");
+    let pretty = expect_text(access::pretty(doc, 2), "pretty large");
+    assert(pretty.starts_with("{\n  \"k0\": 0,\n  \"k1\": 1,\n"), "large pretty indent");
+    assert(pretty.ends_with("\n}"), "large pretty closes");
+    assert(expect_text(access::minify(pretty), "minify pretty large") == doc, "pretty large round trip");
+    let deep = expect_text(access::pretty(doc, 8), "pretty wide large");
+    assert(deep.contains("\n        \"k0\": 0,"), "wide indent padding");
+    let big_text = repeat_unit("ab\"cd\\ef\n", 150);
+    let big_doc = "{\"text\":\"" + pure::escape_text(big_text) + "\"}";
+    assert(expect_text(access::minify(big_doc), "minify big string") == big_doc, "big string compact round trip");
+    assert(expect_text(access::pointer_get_string(big_doc, "/text"), "get big string") == big_text, "big string getter round trip");
+}
+
+test "long pointer tokens and escaped keys" {
+    let key = repeat_unit("a/b~c", 100);
+    let token = repeat_unit("a~1b~0c", 100);
+    let doc = "{\"" + key + "\":42}";
+    assert(access::is_valid(doc), "long key document valid");
+    let path = "/" + token;
+    assert(expect_int(access::pointer_get_int(doc, path), "long pointer int") == 42, "long escaped pointer decoded");
+    assert(expect_bool(access::pointer_object_has(doc, "", key), "long key has") == true, "long key exists");
+    match (access::parse_pointer(path)) {
+        case ok(items) => {
+            assert(items.len() == 1 && items[0] == key, "long token parse");
+        }
+        case err(e) => {
+            panic(format("long pointer parse: {}", e.message));
+        }
+    }
+    let keys = expect_text(access::pointer_object_keys(doc, ""), "long key list");
+    assert(keys == "[\"" + key + "\"]", "long key list quoted");
+
+    let escaped_doc = "{\"a\\\"b\":1,\"c\\\\d\":2,\"e\\nf\":3}";
+    let listed = expect_text(access::pointer_object_keys(escaped_doc, ""), "escaped key list");
+    assert(listed == "[\"a\\\"b\",\"c\\\\d\",\"e\\nf\"]", "escaped keys re-quoted");
+}

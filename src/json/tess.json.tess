@@ -30,7 +30,7 @@ pub fn package_name() -> String {
 
 /// 组件包版本（本文件内直接维护）。
 pub fn package_version() -> String {
-    return "0.1.0";
+    return "0.1.1";
 }
 
 /// 组件包目标平台（本文件内直接维护；POSIX 构建时为 posix-x64）。

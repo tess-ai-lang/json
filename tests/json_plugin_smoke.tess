@@ -168,7 +168,7 @@ fn nested_arrays(depth: Int, inner: String) -> String {
 
 fn check_metadata() -> Unit {
     assert(expect_text(tess_json::package_name(), "package_name") == "tess.json", "package name");
-    assert(expect_text(tess_json::package_version(), "package_version") == "0.1.0", "package version");
+    assert(expect_text(tess_json::package_version(), "package_version") == "0.1.1", "package version");
     assert(expect_text(tess_json::package_platform(), "package_platform") == "win-x64", "package platform");
     assert(expect_int(tess_json::max_depth(), "max_depth") == 128, "max depth");
     assert(expect_int(tess_json::max_indent(), "max_indent") == 8, "max indent");
@@ -306,6 +306,16 @@ fn check_pointer_modify() -> Unit {
     return;
 }
 
+fn repeat_text(unit: String, count: Int) -> String {
+    var out = "";
+    var index = 0;
+    while (index < count) {
+        out = out + unit;
+        index += 1;
+    }
+    return out;
+}
+
 fn check_escape_tools() -> Unit {
     let raw = "a\"b\\c\nd";
     let escaped = expect_text(tess_json::json_escape(&raw), "escape");
@@ -314,6 +324,15 @@ fn check_escape_tools() -> Unit {
     let quoted = expect_text(tess_json::json_quote(&raw), "quote");
     assert(quoted == "\"a\\\"b\\\\c\\nd\"", "quote output");
     assert(expect_text(tess_json::json_unquote(&quoted), "unquote") == raw, "quote round trip");
+
+    let big_text = repeat_text("a\"b\\c\n", 120);
+    let big_quoted = expect_text(tess_json::json_quote(&big_text), "quote large");
+    assert(big_quoted.starts_with("\"a\\\"b\\\\c\\na"), "large quote prefix");
+    assert(expect_text(tess_json::json_unquote(&big_quoted), "unquote large") == big_text, "large quote round trip");
+    let big_doc = "[" + big_quoted + "]";
+    assert(expect_text(tess_json::json_minify(&big_doc), "minify large") == big_doc, "large minify round trip");
+    assert(expect_text(tess_json::json_canonical(&big_doc), "canonical large") == big_doc, "large canonical round trip");
+    assert(expect_bool(tess_json::json_is_valid(&big_doc), "validate large"), "large document valid");
 
     let bad_escape = "\\q";
     let e1 = expect_err_text(tess_json::json_unescape(&bad_escape), "bad escape");

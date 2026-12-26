@@ -323,3 +323,78 @@ test "canonical output" {
     let compact = parse_compact("{\"b\":[],\"a\":{}}", "compact");
     assert(compact == "{\"b\":[],\"a\":{}}", "compact keeps source order");
 }
+
+fn repeat_unit(unit: String, count: Int) -> String {
+    var parts: [String] = [];
+    var index = 0;
+    while (index < count) {
+        parts.push(unit);
+        index += 1;
+    }
+    return pure::join_parts(parts);
+}
+
+test "join parts and string builders" {
+    let empty: [String] = [];
+    assert(pure::join_parts(empty) == "", "empty parts");
+    let single: [String] = ["only"];
+    assert(pure::join_parts(single) == "only", "single part");
+    let odd: [String] = ["a", "b", "c", "d", "e"];
+    assert(pure::join_parts(odd) == "abcde", "odd parts join");
+    let even: [String] = ["x", "y"];
+    assert(pure::join_parts(even) == "xy", "even parts join");
+
+    let han = format("{}", 20320 as Char);
+    assert(pure::code_point_text(20320) == han, "code point text");
+    assert(pure::code_point_text(55296) == format("{}", 65533 as Char), "invalid code point replaced");
+
+    var parts: [String] = [];
+    pure::append_escaped(&var parts, "plain");
+    assert(parts.len() == 1 && parts[0] == "plain", "append_escaped fast path keeps original");
+    pure::append_quoted(&var parts, "a\"b");
+    assert(pure::join_parts(parts) == "plain\"a\\\"b\"", "append_quoted writes quoted text");
+}
+
+test "large text escape and unescape" {
+    let ctrl = format("{}", 1 as Char);
+    let unit = "ab\"cd\\ef\ngh" + ctrl;
+    let raw = repeat_unit(unit, 200);
+    assert(raw.len() == 2400, "large raw length");
+    let escaped = pure::escape_text(raw);
+    let escaped_unit = "ab\\\"cd\\\\ef\\ngh\\u0001";
+    assert(escaped == repeat_unit(escaped_unit, 200), "large escape output");
+    assert(ok_text(pure::unescape_text(escaped), "large unescape") == raw, "large escape round trip");
+
+    let quoted = pure::quote_text(raw);
+    assert(quoted == "\"" + escaped + "\"", "large quote output");
+    assert(ok_text(pure::unquote_text(quoted), "large unquote") == raw, "large quote round trip");
+
+    let plain = repeat_unit("abcdefghij", 300);
+    assert(pure::escape_text(plain) == plain, "escape fast path returns original");
+    assert(ok_text(pure::unescape_text(plain), "unescape plain") == plain, "unescape fast path returns original");
+    let plain_quoted = pure::quote_text(plain);
+    assert(plain_quoted == "\"" + plain + "\"", "quote plain text");
+    assert(ok_text(pure::unquote_text(plain_quoted), "unquote plain") == plain, "plain quote round trip");
+
+    let han = format("{}", 20320 as Char);
+    let emoji = format("{}", 128512 as Char);
+    let hex_text = repeat_unit("\\u4F60\\uD83D\\uDE00", 100);
+    assert(ok_text(pure::unescape_text(hex_text), "large unicode escapes") == repeat_unit(han + emoji, 100), "large unicode escape decode");
+
+    let quotes = repeat_unit("\"", 500);
+    let escaped_quotes = repeat_unit("\\\"", 500);
+    assert(pure::escape_text(quotes) == escaped_quotes, "escape quote-heavy text");
+    assert(ok_text(pure::unescape_text(escaped_quotes), "unescape quote-heavy") == quotes, "quote-heavy round trip");
+}
+
+test "large json string parse" {
+    let ctrl = format("{}", 1 as Char);
+    let raw = repeat_unit("ab\"cd\\ef\ngh" + ctrl, 120);
+    let doc = "\"" + pure::escape_text(raw) + "\"";
+    assert(parse_compact(doc, "large string parse") == doc, "large string compact round trip");
+    assert(parse_type(doc, "large string type") == "string", "large string parses as string");
+
+    let quoted = pure::quote_text(raw);
+    let pretty = serializer::to_pretty(parse_value_or_panic(quoted, "large pretty parse"), 2);
+    assert(ok_text(pretty, "large pretty") == quoted, "pretty scalar returns compact quoted text");
+}
